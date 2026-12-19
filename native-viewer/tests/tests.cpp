@@ -415,7 +415,8 @@ int main() {
       // DAI-10: concurrent misses on a single pack and split streams must load
       // each object once, keep exact cacheBytes accounting, and propagate errors.
       constexpr size_t leafCount = 8;
-      constexpr size_t packRecords = leafCount + 1;
+      constexpr size_t internalCount = leafCount - 1;
+      constexpr size_t packRecords = internalCount + leafCount;
       std::vector<uint8_t> multi(32 + 96 * packRecords);
       std::memcpy(multi.data(), "GSTILE1\0", 8);
       auto m16 = [&](size_t offset, uint16_t v) { std::memcpy(multi.data() + offset, &v, 2); };
@@ -434,27 +435,35 @@ int main() {
         return Json{{"pack", "m"}, {"byteOffset", 32 + 96 * i}, {"byteLength", 96},
                     {"recordCount", 1}, {"sha256", multiHash}, {"quantization", makeQuant()}};
       };
-      Json multiChildren = Json::array();
       Json multiNodes = Json::array();
-      multiNodes.push_back({{"id", "r"}, {"bounds", bounds}, {"renderBounds", bounds},
-                            {"geometricError", 1}, {"gaussianCount", leafCount},
-                            {"children", Json::array()}, {"lodTile", multiTile(0)}});
+      for (size_t i = 0; i < internalCount; i++) {
+        const size_t pop = i == 0 ? 8 : (i < 3 ? 4 : 2);
+        multiNodes.push_back({{"id", "n" + std::to_string(i)},
+                              {"bounds", bounds},
+                              {"renderBounds", bounds},
+                              {"geometricError", 1},
+                              {"gaussianCount", pop},
+                              {"children", {"n" + std::to_string(2 * i + 1),
+                                            "n" + std::to_string(2 * i + 2)}},
+                              {"lodTile", multiTile(i)}});
+      }
       Selection allLeaves;
       allLeaves.count = leafCount;
-      for (size_t i = 0; i < leafCount; i++) {
-        const std::string cid = "l" + std::to_string(i);
-        multiChildren.push_back(cid);
-        multiNodes.push_back({{"id", cid}, {"bounds", bounds}, {"renderBounds", bounds},
-                              {"geometricError", 0}, {"gaussianCount", 1}, {"tile", multiTile(i + 1)}});
-        allLeaves.nodes.push_back(i + 1);
+      for (size_t i = internalCount; i < packRecords; i++) {
+        multiNodes.push_back({{"id", "n" + std::to_string(i)},
+                              {"bounds", bounds},
+                              {"renderBounds", bounds},
+                              {"geometricError", 0},
+                              {"gaussianCount", 1},
+                              {"tile", multiTile(i)}});
+        allLeaves.nodes.push_back(i);
       }
-      multiNodes[0]["children"] = multiChildren;
       Json multiManifest = {{"schema", "droneai-gstile"},
                             {"version", 1},
                             {"profile", "dronegs-sh3-opacity-sh3-q96-adaptive-lod-v4"},
                             {"bundleId", "sha256:" + std::string(64, 'a')},
                             {"source", {{"gaussianCount", leafCount}, {"sha256", std::string(64, 'b')}}},
-                            {"root", "r"},
+                            {"root", "n0"},
                             {"nodes", multiNodes},
                             {"packs",
                              {{{"id", "m"}, {"path", "packs/multi.gst"}, {"sha256", multiHash},
