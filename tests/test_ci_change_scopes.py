@@ -50,6 +50,8 @@ def test_shared_change_runs_python_and_service_image_jobs() -> None:
     assert _enabled("shared/event_contracts.py") == {
         "python",
         "duplication",
+        "api_container",
+        "ia_container",
         "containers",
         "integration",
     }
@@ -60,12 +62,15 @@ def test_schema_change_runs_python_migrations_and_service_images() -> None:
         "python",
         "duplication",
         "migrations",
+        "api_container",
+        "ia_container",
         "containers",
         "integration",
     }
     assert _enabled("alembic/versions/20260806_revision.py") == {
         "python",
         "migrations",
+        "api_container",
         "containers",
         "integration",
     }
@@ -76,6 +81,7 @@ def test_scheduler_changes_run_postgres_locking_contract() -> None:
         "python",
         "duplication",
         "migrations",
+        "api_container",
         "containers",
         "integration",
     }
@@ -94,6 +100,8 @@ def test_platform_composition_changes_run_real_service_integration() -> None:
     assert _enabled("shared/storage.py") == {
         "python",
         "duplication",
+        "api_container",
+        "ia_container",
         "containers",
         "integration",
     }
@@ -116,10 +124,14 @@ def test_native_dronegs_change_runs_python_and_native_jobs_when_relevant() -> No
 
 
 def test_ia_changes_run_python_duplication_and_runtime_image_validation() -> None:
-    expected = {"python", "duplication", "containers"}
+    expected = {"python", "duplication", "ia_container", "containers"}
     assert _enabled("app2-ia/detection_stage.py") == expected
-    assert _enabled("app2-ia/Dockerfile") == {"containers"}
-    assert _enabled("requirements/ia-extra.txt") == {"python", "containers"}
+    assert _enabled("app2-ia/Dockerfile") == {"ia_container", "containers"}
+    assert _enabled("requirements/ia-extra.txt") == {"python", "ia_container", "containers"}
+
+
+def test_dependabot_config_does_not_trigger_runtime_builds() -> None:
+    assert _enabled(".github/dependabot.yml") == set()
 
 
 def test_duplication_tooling_changes_run_the_dedicated_gate() -> None:
@@ -136,7 +148,12 @@ def test_ovh_terraform_change_only_runs_infrastructure_validation() -> None:
 
 
 def test_docker_context_change_only_runs_service_image_jobs() -> None:
-    assert _enabled(".dockerignore") == {"containers", "frontend_container"}
+    assert _enabled(".dockerignore") == {
+        "api_container",
+        "ia_container",
+        "containers",
+        "frontend_container",
+    }
 
 
 def test_ci_control_change_runs_all_lightweight_scopes_without_cuda() -> None:

@@ -23,6 +23,8 @@ SCOPES: Final = (
     "integration",
     "frontend",
     "frontend_container",
+    "api_container",
+    "ia_container",
     "containers",
     "helm",
     "infra",
@@ -38,7 +40,7 @@ PROMOTION_PATHS: Final = {
     "tools/promotion_manifest.py",
     "tests/test_promotion_manifest.py",
 }
-NO_TEST_PATHS: Final = {".gitignore", ".gitattributes"}
+NO_TEST_PATHS: Final = {".gitignore", ".gitattributes", ".github/dependabot.yml"}
 DOCUMENT_PATHS: Final = {"LICENSE", "THIRD_PARTY_NOTICES.md"}
 
 DUPLICATION_TOOL_PATHS: Final = {
@@ -197,23 +199,32 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
             selected["frontend_container"] = True
         if (
             _under(path, "shared")
-            or _under(path, "app2-ia")
             or _under(path, "app4-dashboard/api")
             or _under(path, "alembic")
             or path
             in {
                 ".dockerignore",
                 "alembic.ini",
-                "app2-ia/Dockerfile",
                 "app4-dashboard/api/Dockerfile",
                 "requirements/api.in",
                 "requirements/api.txt",
-                "requirements/ia-extra.in",
-                "requirements/ia-extra.txt",
-                "requirements/processing.in",
-                "requirements/processing.txt",
+                "scripts/ci/verify_api_runtime.py",
             }
         ):
+            selected["api_container"] = True
+            selected["containers"] = True
+        if (
+            _under(path, "shared")
+            or _under(path, "app2-ia")
+            or path
+            in {
+                ".dockerignore",
+                "app2-ia/Dockerfile",
+                "requirements/ia-extra.in",
+                "requirements/ia-extra.txt",
+            }
+        ):
+            selected["ia_container"] = True
             selected["containers"] = True
         if _under(path, "charts/drone-ai"):
             selected["helm"] = True

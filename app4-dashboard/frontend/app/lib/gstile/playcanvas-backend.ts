@@ -2917,25 +2917,8 @@ export class PlayCanvasResidentBackend implements GaussianRenderBackend {
         assemblyWorkerDisabled: this.#assemblyWorkerUnavailable,
         assemblyWorkerFailures: this.#assemblyWorkerFailures,
         decodeInputRetainedBytes: this.#decodeWorkerPool?.retainedInputBytes ?? 0,
-        lodTotalMs: this.#lodTotalMs,
-        lodLoadMs: this.#lodLoadMs,
-        lodCommitMs: this.#lodCommitMs,
-        lodFetchServiceMs: this.#lodFetchServiceMs,
-        lodSha256ServiceMs: this.#lodSha256ServiceMs,
-        lodDecodeCpuMs: this.#lodDecodeCpuMs,
-        lodDecodeWorkerServiceMs: this.#lodDecodeWorkerServiceMs,
-        lodDecodeWorkerFallbacks: this.#lodDecodeWorkerFallbacks,
-        lodDecodeBreakdown: this.#lodDecodeBreakdown,
-        lodResourceCreateMs: this.#lodResourceCreateMs,
-        lodResourceColorMs: this.#lodResourceColorMs,
-        lodResourceTransformMs: this.#lodResourceTransformMs,
-        lodResourceShMs: this.#lodResourceShMs,
-        lodStreamUploadMs: this.#lodStreamUploadMs,
+        ...this.#lodPerformanceMetrics(),
         lodArenaCopies: this.#lodArenaCopies,
-        lodSceneAttachMs: this.#lodSceneAttachMs,
-        lodAddedGaussians: this.#lodAddedGaussians,
-        lodRemovedGaussians: this.#lodRemovedGaussians,
-        lodReusedGaussians: this.#lodReusedGaussians,
         lodPrefetch: {
           budgetBytes: this.#lodPrefetchBudgetBytes,
           budgetAdaptive: this.#lodPrefetchBudgetAdaptive,
@@ -3031,6 +3014,12 @@ export class PlayCanvasResidentBackend implements GaussianRenderBackend {
       frameCpuMs: frameTelemetry.frameCpuMs,
       frameGpuMs: frameTelemetry.frameGpuMs,
       workBufferUploadPercent: frameTelemetry.workBufferUploadPercent,
+      ...this.#lodPerformanceMetrics(),
+    };
+  }
+
+  #lodPerformanceMetrics() {
+    return {
       lodTotalMs: this.#lodTotalMs,
       lodLoadMs: this.#lodLoadMs,
       lodCommitMs: this.#lodCommitMs,

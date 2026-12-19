@@ -10,6 +10,48 @@ import {
   packGsTileNativeShRecord,
   type GsTileNativeShStreams,
 } from "./native-sh";
+
+export const packGsTileColorDcFromView = (
+  view: DataView,
+  base: number,
+  colorDcScale: readonly [number, number, number],
+  baseOpacity: number,
+  colorStream: Uint16Array,
+  targetRecord: number,
+) => {
+  packGsTileNativeColorRecord(
+    colorStream,
+    targetRecord,
+    Math.fround(view.getInt16(base + 22, true) * colorDcScale[0]),
+    Math.fround(view.getInt16(base + 24, true) * colorDcScale[1]),
+    Math.fround(view.getInt16(base + 26, true) * colorDcScale[2]),
+    baseOpacity,
+  );
+};
+
+export const packGsTileShCoefficientsFromView = (
+  view: DataView,
+  base: number,
+  colorScale: readonly number[],
+  shScratch: ReturnType<typeof createGsTileNativeShScratch>,
+  shStreams: GsTileNativeShStreams,
+  targetRecord: number,
+) => {
+  const coefficients = shScratch.coefficients;
+  for (let coefficient = 0; coefficient < 15; coefficient += 1) {
+    const index = coefficient * 3;
+    coefficients[index] = Math.fround(
+      view.getInt8(base + 28 + coefficient) * colorScale[coefficient],
+    );
+    coefficients[index + 1] = Math.fround(
+      view.getInt8(base + 43 + coefficient) * colorScale[coefficient + 15],
+    );
+    coefficients[index + 2] = Math.fround(
+      view.getInt8(base + 58 + coefficient) * colorScale[coefficient + 30],
+    );
+  }
+  packGsTileNativeShRecord(shScratch, shStreams, targetRecord);
+};
 import { packGsTileNativeColorRecord } from "./native-color";
 import { gsTileTextureDimensions, gsTileTextureElementCapacity } from "./native-streams";
 
@@ -622,19 +664,13 @@ const decodeRecordsIntoPlayCanvasColumns = (
       quantization.opacityLogit.max,
     ));
     if (colorStream) {
-      packGsTileNativeColorRecord(
+      packGsTileColorDcFromView(
+        view,
+        base,
+        quantization.colorDcScale,
+        baseOpacity,
         colorStream,
         targetRecord,
-        Math.fround(
-          view.getInt16(base + 22, true) * quantization.colorDcScale[0],
-        ),
-        Math.fround(
-          view.getInt16(base + 24, true) * quantization.colorDcScale[1],
-        ),
-        Math.fround(
-          view.getInt16(base + 26, true) * quantization.colorDcScale[2],
-        ),
-        baseOpacity,
       );
     } else {
       opacityLogit[targetRecord] = baseOpacity;
@@ -679,22 +715,14 @@ const decodeRecordsIntoPlayCanvasColumns = (
       view.getInt8(base + 87) * opacityScale[14];
     const colorScale = quantization.colorShScale;
     if (shStreams && shScratch) {
-      const coefficients = shScratch.coefficients;
-      for (let coefficient = 0; coefficient < 15; coefficient += 1) {
-        const index = coefficient * 3;
-        coefficients[index] = Math.fround(
-          view.getInt8(base + 28 + coefficient) * colorScale[coefficient],
-        );
-        coefficients[index + 1] = Math.fround(
-          view.getInt8(base + 43 + coefficient) *
-            colorScale[coefficient + 15],
-        );
-        coefficients[index + 2] = Math.fround(
-          view.getInt8(base + 58 + coefficient) *
-            colorScale[coefficient + 30],
-        );
-      }
-      packGsTileNativeShRecord(shScratch, shStreams, targetRecord);
+      packGsTileShCoefficientsFromView(
+        view,
+        base,
+        colorScale,
+        shScratch,
+        shStreams,
+        targetRecord,
+      );
     } else {
       for (let coefficient = 0; coefficient < 45; coefficient += 3) {
         colorSh[coefficient][targetRecord] =

@@ -147,10 +147,10 @@ def build_gps_pair_graph(
             distances = distances[:, np.newaxis]
             neighbor_indices = neighbor_indices[:, np.newaxis]
         for source_index, (row_distances, row_indices) in enumerate(
-            zip(distances, neighbor_indices)
+            zip(distances, neighbor_indices, strict=True)
         ):
             accepted = 0
-            for distance, target_index in zip(row_distances, row_indices):
+            for distance, target_index in zip(row_distances, row_indices, strict=True):
                 target_index = int(target_index)
                 if target_index == source_index:
                     continue

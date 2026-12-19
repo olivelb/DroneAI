@@ -79,7 +79,7 @@ Le LOD est désormais recalculé pendant les mouvements (au plus une requête
 toutes les 100 ms quand le chargeur et l'upload sont disponibles), puis sans
 ce délai au repos. Les groupes locaux remplacent atomiquement leurs parents.
 Les données brutes arrivent par tranches de 4 MiB dans une arène GPU persistante.
-Le cache de packs est limité à 768 MiB, celui des pages décodées à 384 MiB,
+Le cache de packs est limité à 768 MiB, celui des pages décodées à 768 MiB,
 hors références de la coupe et du travail en cours. La liste des indices actifs
 reste reconstruite à chaque commit et les buffers de travail gardent leur
 capacité maximale atteinte dans la session.
