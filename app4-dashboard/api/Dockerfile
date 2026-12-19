@@ -1,4 +1,4 @@
-FROM python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b AS native-packages
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS native-packages
 
 # Signed immutable Debian snapshot; only this build stage can see sid.
 # Expired metadata is allowed only for this dated archive; signatures stay required.
@@ -10,7 +10,7 @@ RUN printf '%s\n' \
     && apt-get -o Dir::Etc::sourcelist=/tmp/native.list -o Dir::Etc::sourceparts=- \
       download libsqlite3-0=3.53.4-2 libacl1=2.4.0-1 tar=1.35+dfsg-5
 
-FROM python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV PYTHONUNBUFFERED=1
@@ -27,7 +27,7 @@ RUN dpkg -i /tmp/native-packages/*.deb \
 # OpenSSL and its legacy provider remain required by CA certificates/libssl.
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends \
-        apt zlib1g libexpat1 libssl3t64 libpcre2-8-0 \
+        apt zlib1g libexpat1 libssl3t64 libpcre2-8-0 libc6 libc-bin libzstd1 login.defs passwd \
     && apt-get purge --yes --allow-remove-essential bsdutils login mount util-linux perl-base gzip ncurses-bin \
     && apt-get autoremove --yes \
     && test ! -e /usr/bin/gzip \
