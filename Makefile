@@ -84,8 +84,10 @@ API_DOMAIN_TYPED_PATHS := \
 	app4-dashboard/api/mission_detail.py \
 	app4-dashboard/api/mission_access.py \
 	app4-dashboard/api/mission_state.py \
+	app4-dashboard/api/gaussian_viewer.py \
 	app4-dashboard/api/map_support.py \
-	app4-dashboard/api/raster_style_contract.py
+	app4-dashboard/api/raster_style_contract.py \
+	app4-dashboard/api/stage_projection.py
 API_ROUTE_TYPED_PATHS := \
 	app4-dashboard/api/routers/auth.py \
 	app4-dashboard/api/routers/datasets.py \

@@ -12,7 +12,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:e2e": "playwright test",
-    "duplication": "jscpd ../../shared ../../app1-colmap ../../app2-ia ../../app4-dashboard/api ../../tools --format python --config ../../.jscpd.json"
+    "duplication": "jscpd ../../shared ../../app1-colmap ../../app2-ia ../../app4-dashboard/api ../../tools --format python --config ../../.jscpd.json",
+    "duplication:frontend": "jscpd app --format typescript,tsx --ignore \"**/*.test.*,**/node_modules/**,**/.next/**\" --min-lines 8 --min-tokens 60 --config ../../.jscpd.json"
   },
   "dependencies": {
     "@types/leaflet": "^1.9.23",

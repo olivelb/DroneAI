@@ -364,7 +364,7 @@ def test_tiler_is_deterministic_and_spatially_bounded(tmp_path: Path) -> None:
     assert first.leaf_count >= 3
     assert first_manifest["source"]["sha256"] == _sha256(source)
     assert sum(node["tile"]["recordCount"] for node in first_manifest["nodes"] if "tile" in node) == 2_500
-    for left, right in zip(first_manifest["packs"], second_manifest["packs"]):
+    for left, right in zip(first_manifest["packs"], second_manifest["packs"], strict=True):
         assert left["sha256"] == right["sha256"]
         assert left["storage"] == right["storage"] == "streams"
         assert "encodings" not in left

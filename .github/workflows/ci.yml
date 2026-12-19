@@ -26,6 +26,8 @@ jobs:
       integration: ${{ steps.scopes.outputs.integration }}
       frontend: ${{ steps.scopes.outputs.frontend }}
       frontend_container: ${{ steps.scopes.outputs.frontend_container }}
+      api_container: ${{ steps.scopes.outputs.api_container }}
+      ia_container: ${{ steps.scopes.outputs.ia_container }}
       containers: ${{ steps.scopes.outputs.containers }}
       helm: ${{ steps.scopes.outputs.helm }}
       infra: ${{ steps.scopes.outputs.infra }}
@@ -296,6 +298,7 @@ jobs:
         run: corepack npm audit --omit=dev --audit-level=high
       - run: corepack npm run test
       - run: corepack npm run lint
+      - run: corepack npm run duplication:frontend
       - run: corepack npm run typecheck
       - run: corepack npm run build
       - name: Install Playwright Chromium
@@ -388,6 +391,7 @@ jobs:
         include:
           - image: droneai-api:ci
             artifact: dashboard-api
+            selected: ${{ needs.changes.outputs.api_container }}
             dockerfile: app4-dashboard/api/Dockerfile
             command: >-
               import importlib, os, pkgutil, ssl;
@@ -400,6 +404,7 @@ jobs:
               assert len(app.openapi()['paths']) >= 25
           - image: drone-ia:ci
             artifact: ia-worker
+            selected: ${{ needs.changes.outputs.ia_container }}
             dockerfile: app2-ia/Dockerfile
             command: >-
               import os, sys, torch, torchvision, ultralytics;
@@ -410,14 +415,17 @@ jobs:
               sys.path.insert(0, '/app/app2-ia');
               import detection_core, detection_stage, detection_shard_stage
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: matrix.selected == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build ${{ matrix.image }}
+        if: matrix.selected == 'true'
         run: >-
           docker build
           --tag "${{ matrix.image }}"
           --file "${{ matrix.dockerfile }}"
           .
       - name: Import runtime modules
+        if: matrix.selected == 'true'
         run: >-
           docker run --rm
           --read-only
@@ -426,6 +434,7 @@ jobs:
           "${{ matrix.image }}"
           -c "${{ matrix.command }}"
       - name: Generate CycloneDX image SBOM
+        if: matrix.selected == 'true'
         run: |
           mkdir -p supply-chain
           docker run --rm \
@@ -435,6 +444,7 @@ jobs:
             "docker:${{ matrix.image }}" \
             --output "cyclonedx-json=/output/${{ matrix.artifact }}.cdx.json"
       - name: Record HIGH and CRITICAL image vulnerabilities
+        if: matrix.selected == 'true'
         run: |
           mkdir -p .trivy-cache
           docker run --rm \
@@ -447,6 +457,7 @@ jobs:
             --output "/output/${{ matrix.artifact }}.trivy.json" \
             "${{ matrix.image }}"
       - name: Reject fixed HIGH and CRITICAL image vulnerabilities
+        if: matrix.selected == 'true'
         run: >-
           docker run --rm
           --volume /var/run/docker.sock:/var/run/docker.sock
@@ -456,7 +467,7 @@ jobs:
           --severity HIGH,CRITICAL --exit-code 1
           "${{ matrix.image }}"
       - name: Upload image supply-chain evidence
-        if: always()
+        if: always() && matrix.selected == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: supply-chain-${{ matrix.artifact }}-${{ github.sha }}
