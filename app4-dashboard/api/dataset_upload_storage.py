@@ -6,7 +6,7 @@ import json
 import logging
 from datetime import datetime
 from pathlib import Path
-from typing import cast
+from typing import NoReturn, cast
 
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
@@ -148,7 +148,7 @@ def _fail_file_completion(
     message: str,
     *,
     delete_owned_object: bool = False,
-) -> None:
+) -> NoReturn:
     if delete_owned_object:
         storage.delete_object(str(file_record.s3_key))
     file_record.status = "failed"
@@ -169,6 +169,25 @@ def _persist_transient_recovery_error(
     record.last_error = message
     file_record.last_error = message
     session.commit()
+
+
+def _reconcile_multipart_error(
+    session: Session, record: DatasetUploadSession, file_record: DatasetUploadFile, error: Exception,
+) -> dict[str, int | str | dict[str, str]]:
+    try:
+        info = storage.get_object_info(str(file_record.s3_key))
+    except Exception as reconciliation_error:
+        _persist_transient_recovery_error(session, record, file_record, reconciliation_error)
+        raise reconciliation_error from error
+    if info is None and storage_error_code(error) == "NoSuchUpload":
+        _fail_file_completion(
+            session, record, file_record,
+            "Multipart upload disappeared before a completed object was visible",
+        )
+    if info is None:
+        _persist_transient_recovery_error(session, record, file_record, error)
+        raise error
+    return cast(dict[str, int | str | dict[str, str]], info)
 
 
 def complete_file_from_intent(
@@ -212,81 +231,52 @@ def complete_file_from_intent(
                 "Multipart upload ID is missing and no completed object exists",
             )
         expected_parts = stored_s3_parts(file_record)
-        observed_parts = storage.list_multipart_parts(
-            str(file_record.s3_key),
-            upload_id,
-        )
-        expected_sizes = [
-            min(
-                int(record.part_size),
-                int(file_record.size_bytes) - (index * int(record.part_size)),
-            )
-            for index in range(len(expected_parts))
-        ]
-        observed_identity = [
-            (
-                int(part["PartNumber"]),
-                int(part["Size"]),
-                str(part["ETag"]),
-            )
-            for part in observed_parts
-        ]
-        expected_identity = [
-            (
-                int(part["PartNumber"]),
-                expected_sizes[index],
-                str(part["ETag"]),
-            )
-            for index, part in enumerate(expected_parts)
-        ]
-        if observed_identity != expected_identity:
-            storage.abort_multipart_upload(str(file_record.s3_key), upload_id)
-            _fail_file_completion(
-                session,
-                record,
-                file_record,
-                "Provider multipart sizes or ETags do not match the upload intent",
-            )
         try:
-            storage.complete_multipart_upload(
+            observed_parts = storage.list_multipart_parts(
                 str(file_record.s3_key),
                 upload_id,
-                expected_parts,
             )
         except Exception as error:
-            try:
-                info = storage.get_object_info(str(file_record.s3_key))
-            except Exception as reconciliation_error:
-                _persist_transient_recovery_error(
-                    session,
-                    record,
-                    file_record,
-                    reconciliation_error,
-                )
-                raise reconciliation_error from error
-            if info is None and storage_error_code(error) == "NoSuchUpload":
+            info = _reconcile_multipart_error(session, record, file_record, error)
+        if info is None:
+            expected_sizes = [
+                min(int(record.part_size), int(file_record.size_bytes) - (index * int(record.part_size)))
+                for index in range(len(expected_parts))
+            ]
+            observed_identity = [
+                (int(part["PartNumber"]), int(part["Size"]), str(part["ETag"]))
+                for part in observed_parts
+            ]
+            expected_identity = [
+                (int(part["PartNumber"]), expected_sizes[index], str(part["ETag"]))
+                for index, part in enumerate(expected_parts)
+            ]
+            if observed_identity != expected_identity:
+                try:
+                    storage.abort_multipart_upload(str(file_record.s3_key), upload_id)
+                except Exception as abort_error:
+                    if storage_error_code(abort_error) != "NoSuchUpload":
+                        raise
                 _fail_file_completion(
                     session,
                     record,
                     file_record,
-                    "Multipart upload disappeared before a completed object was visible",
+                    "Provider multipart sizes or ETags do not match the upload intent",
                 )
+            try:
+                storage.complete_multipart_upload(
+                    str(file_record.s3_key),
+                    upload_id,
+                    expected_parts,
+                )
+            except Exception as error:
+                info = _reconcile_multipart_error(session, record, file_record, error)
             if info is None:
-                _persist_transient_recovery_error(session, record, file_record, error)
-                raise
-        if info is None:
-            info = storage.get_object_info(str(file_record.s3_key))
-            if info is None:
-                missing_object_error = RuntimeError(
-                    "S3 completed multipart upload but HEAD returned no object"
-                )
-                _persist_transient_recovery_error(
-                    session,
-                    record,
-                    file_record,
-                    missing_object_error,
-                )
-                raise missing_object_error
+                info = storage.get_object_info(str(file_record.s3_key))
+                if info is None:
+                    missing_object_error = RuntimeError("S3 completed multipart upload but HEAD returned no object")
+                    _persist_transient_recovery_error(session, record, file_record, missing_object_error)
+                    raise missing_object_error
 
     owned, valid = object_identity(record, file_record, info)
     if not valid:

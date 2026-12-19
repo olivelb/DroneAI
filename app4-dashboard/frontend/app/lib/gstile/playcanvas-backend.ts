@@ -27,7 +27,9 @@ import {
   DRONEGS_OPACITY_MODIFIER_GLSL,
   DRONEGS_OPACITY_MODIFIER_WGSL,
 } from "./playcanvas-opacity";
+import type { GsTilePackUrlSource } from "./pack-url-source";
 import {
+  isGsTileAuthStatusError,
   supportsGsTileZstd,
   type GsTileNetworkTransport,
   type GsTileRangeScheduler,
@@ -640,6 +642,7 @@ export class PlayCanvasResidentBackend implements GaussianRenderBackend {
   #lodManifestUrl = "";
   #lodScheduler: GsTileRangeScheduler | null = null;
   #lodPackUrls: ReadonlyMap<string, GsTilePackTransportUrls> | undefined;
+  #lodPackUrlSource: GsTilePackUrlSource | null = null;
   #lodSignal: AbortSignal | null = null;
   #lodSyncController: AbortController | null = null;
   #lodPrefetchController: AbortController | null = null;
@@ -846,6 +849,7 @@ export class PlayCanvasResidentBackend implements GaussianRenderBackend {
     signal: AbortSignal,
     packUrls?: ReadonlyMap<string, GsTilePackTransportUrls>,
     recommendedView?: GaussianViewFrame | null,
+    packUrlSource?: GsTilePackUrlSource,
   ) {
     const pc = this.#pc;
     const app = this.#app;
@@ -889,7 +893,8 @@ export class PlayCanvasResidentBackend implements GaussianRenderBackend {
       leafDepths.length > 0 ? Math.min(...leafDepths) : this.#maximumLodDepth;
     this.#lodManifestUrl = manifestUrl;
     this.#lodScheduler = scheduler;
-    this.#lodPackUrls = packUrls;
+    this.#lodPackUrlSource = packUrlSource ?? null;
+    this.#lodPackUrls = packUrlSource ? packUrlSource.current().packUrls : packUrls;
     this.#lodSignal = signal;
     await this.#synchronizeLod(signal, this.#initialResidentGaussians);
     this.#scheduleLodUpdate();
@@ -1066,6 +1071,7 @@ export class PlayCanvasResidentBackend implements GaussianRenderBackend {
     this.#lodManifestUrl = "";
     this.#lodScheduler = null;
     this.#lodPackUrls = undefined;
+    this.#lodPackUrlSource = null;
     this.#lodSignal = null;
     this.#baseOnlyNodes.clear();
     this.#lodSelectionKey = "";
@@ -1659,6 +1665,56 @@ export class PlayCanvasResidentBackend implements GaussianRenderBackend {
     });
   }
 
+  async #fetchWithPackUrlRefresh(
+    scheduler: GsTileRangeScheduler,
+    range: { start: number; length: number },
+    signal: AbortSignal,
+    immutableIdentity: string,
+    resolveTarget: (packUrls: ReadonlyMap<string, GsTilePackTransportUrls> | undefined) => {
+      url: string;
+      transport?: GsTileNetworkTransport;
+    },
+    priority: "critical" | "prefetch" = "critical",
+  ): Promise<ArrayBuffer> {
+    const source = this.#lodPackUrlSource;
+    let snapshot = source ? await source.resolve(signal) : null;
+    if (snapshot) this.#lodPackUrls = snapshot.packUrls;
+    const target = resolveTarget(snapshot?.packUrls ?? this.#lodPackUrls);
+    try {
+      return await scheduler.fetch(
+        target.url,
+        range,
+        signal,
+        immutableIdentity,
+        target.transport,
+        priority,
+      );
+    } catch (error) {
+      if (
+        !source ||
+        !snapshot ||
+        signal.aborted ||
+        !isGsTileAuthStatusError(error)
+      ) {
+        throw error;
+      }
+      snapshot = await source.refreshAfterAuthFailure(
+        snapshot.generation,
+        signal,
+      );
+      this.#lodPackUrls = snapshot.packUrls;
+      const refreshed = resolveTarget(snapshot.packUrls);
+      return await scheduler.fetch(
+        refreshed.url,
+        range,
+        signal,
+        immutableIdentity,
+        refreshed.transport,
+        priority,
+      );
+    }
+  }
+
   async #fetchVerifiedLodTile(
     node: GsTileNode,
     signal: AbortSignal,
@@ -1682,11 +1738,26 @@ export class PlayCanvasResidentBackend implements GaussianRenderBackend {
     if (pack.streams && (!this.#lodPackUrls || signed?.streams)) {
       const fetchStream = async (kind: "base" | "sh") => {
         const stream = pack.streams![kind];
-        const url = signed?.streams?.[kind] ?? new URL(stream.path, this.#lodManifestUrl).toString();
         const range = { start: 0, length: stream.byteLength };
         const identity = "sha256:" + stream.sha256.toLowerCase();
         const started = performance.now();
-        const content = await scheduler.fetch(url, range, signal, identity);
+        const content = await this.#fetchWithPackUrlRefresh(
+          scheduler,
+          range,
+          signal,
+          identity,
+          (packUrls) => {
+            const current = packUrls?.get(pack.id);
+            if (pack.storage === "streams" && packUrls && !current?.streams) {
+              throw new Error("Signed attribute stream URLs are missing");
+            }
+            return {
+              url:
+                current?.streams?.[kind] ??
+                new URL(stream.path, this.#lodManifestUrl).toString(),
+            };
+          },
+        );
         timings.fetchServiceMs += performance.now() - started;
         await this.#verifyLodPackContent({ ...pack, ...stream }, content, range, identity, timings);
         validateAttributeStream(content, kind, pack.recordCount);
@@ -1698,20 +1769,22 @@ export class PlayCanvasResidentBackend implements GaussianRenderBackend {
       const content = assembleAttributeTile(base, sh, pack, (tile.byteOffset - 32) / 96, tile.recordCount);
       return { pc, app, manifest, tile: { ...tile, byteOffset: 32 }, pack, content };
     }
-    const transport = gsTilePackTransport(
-      this.#lodManifestUrl,
-      pack,
-      this.#lodPackUrls?.get(pack.id),
-    );
     const range = { start: 0, length: pack.byteLength };
     const immutableIdentity = `sha256:${pack.sha256.toLowerCase()}`;
     const fetchStarted = performance.now();
-    const content = await scheduler.fetch(
-      transport.url,
+    const content = await this.#fetchWithPackUrlRefresh(
+      scheduler,
       range,
       signal,
       immutableIdentity,
-      transport,
+      (packUrls) => {
+        const transport = gsTilePackTransport(
+          this.#lodManifestUrl,
+          pack,
+          packUrls?.get(pack.id),
+        );
+        return { url: transport.url, transport };
+      },
     );
     timings.fetchServiceMs += performance.now() - fetchStarted;
     if (tile.sha256.toLowerCase() !== pack.sha256.toLowerCase()) {
@@ -2596,8 +2669,24 @@ export class PlayCanvasResidentBackend implements GaussianRenderBackend {
           if (pack.streams && (!this.#lodPackUrls || signed?.streams)) {
             const stream = pack.streams.base, range = { start: 0, length: stream.byteLength };
             const identity = "sha256:" + stream.sha256;
-            const url = signed?.streams?.base ?? new URL(stream.path, this.#lodManifestUrl).toString();
-            const content = await scheduler.fetch(url, range, controller.signal, identity, undefined, "prefetch");
+            const content = await this.#fetchWithPackUrlRefresh(
+              scheduler,
+              range,
+              controller.signal,
+              identity,
+              (packUrls) => {
+                const current = packUrls?.get(pack.id);
+                if (pack.storage === "streams" && packUrls && !current?.streams) {
+                  throw new Error("Signed attribute stream URLs are missing");
+                }
+                return {
+                  url:
+                    current?.streams?.base ??
+                    new URL(stream.path, this.#lodManifestUrl).toString(),
+                };
+              },
+              "prefetch",
+            );
             await this.#verifyLodPackContent({ ...pack, ...stream }, content, range, identity);
             validateAttributeStream(content, "base", pack.recordCount);
             controller.signal.throwIfAborted();
@@ -2606,17 +2695,19 @@ export class PlayCanvasResidentBackend implements GaussianRenderBackend {
           }
           const range = { start: 0, length: pack.byteLength };
           const immutableIdentity = `sha256:${pack.sha256.toLowerCase()}`;
-          const transport = gsTilePackTransport(
-            this.#lodManifestUrl,
-            pack,
-            this.#lodPackUrls?.get(pack.id),
-          );
-          const content = await scheduler.fetch(
-            transport.url,
+          const content = await this.#fetchWithPackUrlRefresh(
+            scheduler,
             range,
             controller.signal,
             immutableIdentity,
-            transport,
+            (packUrls) => {
+              const transport = gsTilePackTransport(
+                this.#lodManifestUrl,
+                pack,
+                packUrls?.get(pack.id),
+              );
+              return { url: transport.url, transport };
+            },
             "prefetch",
           );
           await this.#verifyLodPackContent(

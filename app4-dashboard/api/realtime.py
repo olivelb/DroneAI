@@ -9,6 +9,7 @@ import os
 import socket
 import threading
 from collections import OrderedDict, deque
+from contextlib import suppress
 from dataclasses import dataclass
 from functools import partial
 from time import monotonic
@@ -48,6 +49,16 @@ def _positive_setting(name: str, default: int) -> int:
     except ValueError as error:
         raise RuntimeError(f"{name} must be an integer") from error
     if value < 1:
+        raise RuntimeError(f"{name} must be positive")
+    return value
+
+
+def _positive_float_setting(name: str, default: float) -> float:
+    try:
+        value = float(os.getenv(name, str(default)))
+    except ValueError as error:
+        raise RuntimeError(f"{name} must be numeric") from error
+    if value <= 0:
         raise RuntimeError(f"{name} must be positive")
     return value
 
@@ -137,28 +148,58 @@ class StatusHub:
         if self._at_connection_limit(identity):
             await websocket.close(code=4429, reason="WebSocket connection quota exceeded")
             return False
-        await websocket.accept()
         self.connections[websocket] = identity
-        with self._history_lock:
-            history = list(self.history.get(owner_subject, ()))
-        for message in history:
-            await websocket.send_text(message)
+        try:
+            await websocket.accept()
+            with self._history_lock:
+                history = list(self.history.get(owner_subject, ()))
+            for message in history:
+                await websocket.send_text(message)
+        except WebSocketDisconnect:
+            self.disconnect(websocket)
+            return False
+        except Exception:
+            self.disconnect(websocket)
+            raise
         return True
 
     def disconnect(self, websocket: WebSocket) -> None:
         self.connections.pop(websocket, None)
 
-    async def broadcast(self, message: str, owner_subject: str) -> None:
-        failed: list[WebSocket] = []
-        for connection, identity in list(self.connections.items()):
-            if identity.audience != owner_subject:
-                continue
-            try:
-                await connection.send_text(message)
-            except Exception:
-                failed.append(connection)
-        for connection in failed:
+    async def _deliver(
+        self,
+        connection: WebSocket,
+        message: str,
+        send_timeout: float,
+    ) -> None:
+        try:
+            await asyncio.wait_for(
+                connection.send_text(message),
+                timeout=send_timeout,
+            )
+        except Exception:
             self.disconnect(connection)
+            with suppress(Exception):
+                await asyncio.wait_for(
+                    connection.close(code=1008, reason="Slow WebSocket consumer"),
+                    timeout=0.5,
+                )
+
+    async def broadcast(self, message: str, owner_subject: str) -> None:
+        targets = [
+            connection
+            for connection, identity in list(self.connections.items())
+            if identity.audience == owner_subject
+        ]
+        if not targets:
+            return
+        send_timeout = _positive_float_setting(
+            "DRONEAI_WS_SEND_TIMEOUT_SECONDS",
+            2.0,
+        )
+        await asyncio.gather(
+            *(self._deliver(connection, message, send_timeout) for connection in targets)
+        )
 
     def remember(self, event: JsonObject, owner_subject: str) -> str:
         payload = json.dumps(event)
@@ -304,7 +345,13 @@ def handle_status_message(
             hub.broadcast(payload, owner_subject),
             loop,
         )
-        future.result(timeout=5)
+        try:
+            future.result(timeout=5)
+        except Exception:
+            logger.warning(
+                "Realtime status broadcast timed out or failed for %s",
+                owner_subject,
+            )
 
     succeeded = process_message(
         consumer=consumer,

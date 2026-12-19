@@ -28,8 +28,8 @@ def verify_sqlite() -> dict:
     installed = subprocess.check_output(
         ["dpkg-query", "--show", "--showformat=${Version}", "libsqlite3-0"], text=True
     )
-    require(installed == "3.53.4-2", f"Unqualified SQLite package: {installed}")
-    require(sqlite3.sqlite_version_info >= (3, 53, 2), "Python loads vulnerable SQLite FTS5")
+    require(installed == "3.55.0-1", f"Unqualified SQLite package: {installed}")
+    require(sqlite3.sqlite_version_info >= (3, 55, 0), "Python loads vulnerable SQLite FTS5")
     with sqlite3.connect(":memory:") as database:
         database.execute("CREATE VIRTUAL TABLE pages USING fts5(body)")
         database.execute("INSERT INTO pages VALUES (?)", ("drone mapping",))
@@ -71,7 +71,7 @@ def verify_sqlite() -> dict:
 
 
 def verify_acl() -> dict:
-    expected = {"libacl1": "2.4.0-1", "tar": "1.35+dfsg-5"}
+    expected = {"libacl1": "2.4.0-1", "tar": "1.35+dfsg-7"}
     for package, version in expected.items():
         installed = subprocess.check_output(
             ["dpkg-query", "--show", "--showformat=${Version}", package], text=True
@@ -138,7 +138,10 @@ def verify_acl() -> dict:
 
 
 def verify_absent_components() -> dict:
-    packages = ("gzip", "ncurses-bin", "systemd-homed", "systemd", "mount", "util-linux", "libmount1")
+    packages = (
+        "gzip", "ncurses-bin", "systemd-homed", "systemd",
+        "mount", "util-linux", "libmount1", "dpkg-dev", "sqlite3",
+    )
     for package in packages:
         result = subprocess.run(
             ["dpkg-query", "--show", "--showformat=${db:Status-Status}", package],
@@ -146,7 +149,10 @@ def verify_absent_components() -> dict:
         )
         require(result.returncode in (0, 1), f"Cannot inspect package {package}: {result.stderr}")
         require(result.stdout.strip() != "installed", f"Vulnerable component returned: {package}")
-    executables = ("gzip", "infocmp", "systemd-homed", "homectl", "mount", "umount", "nsenter")
+    executables = (
+        "gzip", "infocmp", "systemd-homed", "homectl",
+        "mount", "umount", "nsenter", "dpkg-source", "sqlite3",
+    )
     directories = ("/bin", "/sbin", "/usr/bin", "/usr/sbin", "/usr/local/bin",
                    "/usr/local/sbin", "/lib/systemd", "/usr/lib/systemd")
     for executable in executables:
@@ -178,9 +184,36 @@ def verify_pcre2() -> dict:
     return {"package": installed, "minimum": minimum, "grep_pcre_roundtrip": True}
 
 
+def verify_expat() -> dict:
+    import xml.etree.ElementTree as ElementTree
+
+    installed = subprocess.check_output(
+        ["dpkg-query", "--show", "--showformat=${Version}", "libexpat1"], text=True
+    ).strip()
+    require(installed == "2.11.0-2", f"Unqualified Expat package: {installed}")
+    library = ctypes.CDLL("libexpat.so.1")
+    library.XML_ExpatVersion.restype = ctypes.c_char_p
+    runtime_version = library.XML_ExpatVersion().decode()
+    parts = runtime_version.removeprefix("expat_").split(".")
+    require(
+        len(parts) >= 2 and tuple(map(int, parts[:2])) >= (2, 11),
+        f"Unqualified Expat runtime: {runtime_version}",
+    )
+    root = ElementTree.fromstring("<markers><marker id='1'/></markers>")
+    require(root.find("marker") is not None and root.find("marker").attrib.get("id") == "1",
+            "Expat XML roundtrip failed")
+    return {"package": installed, "runtime": runtime_version, "xml_roundtrip": True}
+
+
 def main() -> None:
     require(os.getuid() == 10001, "Qualification must run as service UID 10001")
-    print(json.dumps({"components": verify_absent_components(), "sqlite": verify_sqlite(), "acl": verify_acl(), "pcre2": verify_pcre2()}, sort_keys=True))
+    print(json.dumps({
+        "components": verify_absent_components(),
+        "sqlite": verify_sqlite(),
+        "acl": verify_acl(),
+        "expat": verify_expat(),
+        "pcre2": verify_pcre2(),
+    }, sort_keys=True))
 
 
 if __name__ == "__main__":

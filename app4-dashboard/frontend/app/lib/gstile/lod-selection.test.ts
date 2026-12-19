@@ -483,4 +483,190 @@ describe("GSTile LOD selection", () => {
     expect(selection.residentGaussians).toBeLessThanOrEqual(7_500_000);
     expect(selection.budgetLimited).toBe(true);
   });
+
+  it("finds the strictest feasible intermediate cut when culling makes cost non-monotone", () => {
+    const unionBounds = { min: [-1, -1, -1], max: [51, 1, 1] } as GsTileNode["bounds"];
+    const visibleBounds = { min: [-1, -1, -1], max: [1, 1, 1] } as GsTileNode["bounds"];
+    const offscreenBounds = { min: [50, -1, -1], max: [51, 1, 1] } as GsTileNode["bounds"];
+    const value = manifest();
+    value.source.gaussianCount = 291;
+    value.nodes = [
+      { id: "r", bounds: unionBounds, gaussianCount: 291, geometricError: 4.0, children: ["a", "b"], lodTile: tile(20) },
+      { id: "a", bounds: unionBounds, gaussianCount: 101, geometricError: 2.0, children: ["a0", "a1"], lodTile: tile(81) },
+      { id: "b", bounds: unionBounds, gaussianCount: 190, geometricError: 3.0, children: ["b0", "b1"], lodTile: tile(40) },
+      { id: "a0", bounds: visibleBounds, gaussianCount: 1, geometricError: 0, tile: tile(1) },
+      { id: "a1", bounds: offscreenBounds, gaussianCount: 100, geometricError: 0, tile: tile(100) },
+      { id: "b0", bounds: visibleBounds, gaussianCount: 90, geometricError: 1.0, children: ["b00", "b01"], lodTile: tile(20) },
+      { id: "b1", bounds: offscreenBounds, gaussianCount: 100, geometricError: 0, tile: tile(100) },
+      { id: "b00", bounds: visibleBounds, gaussianCount: 45, geometricError: 0, tile: tile(45) },
+      { id: "b01", bounds: visibleBounds, gaussianCount: 45, geometricError: 0, tile: tile(45) },
+    ];
+
+    const selection = selectGsTileLod(value, {
+      ...options,
+      maximumResidentGaussians: 60,
+      maximumProjectedErrorPixels: 50,
+      retainOffscreenCoverage: false,
+    });
+
+    expect(new Set(selection.selectedNodeIds)).toEqual(new Set(["a0", "b0"]));
+    expect(selection.residentGaussians).toBe(21);
+    expect(selection.budgetLimited).toBe(true);
+    expect(selection.effectiveMaximumErrorPixels).toBeGreaterThan(50);
+    expect(selection.effectiveMaximumErrorPixels).toBeLessThan(150);
+  });
+
+  it("matches an exhaustive oracle across seeded non-monotone trees and retention modes", () => {
+    let seed = 0x5f3759df;
+    const next = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 0x1_0000_0000;
+    };
+    const visibleBounds = { min: [-1, -1, -1], max: [1, 1, 1] } as GsTileNode["bounds"];
+    const offscreenBounds = { min: [50, -1, -1], max: [51, 1, 1] } as GsTileNode["bounds"];
+    const unionBounds = { min: [-1, -1, -1], max: [51, 1, 1] } as GsTileNode["bounds"];
+
+    const bruteForceCost = (
+      nodesById: Map<string, GsTileNode>,
+      rootId: string,
+      threshold: number,
+      retainOffscreenCoverage: boolean,
+      errorOf: (node: GsTileNode) => number,
+      visibleOf: (node: GsTileNode) => boolean,
+    ) => {
+      let cost = 0;
+      const visit = (id: string) => {
+        const node = nodesById.get(id)!;
+        if (!visibleOf(node)) {
+          if (retainOffscreenCoverage) cost += node.tile?.recordCount ?? node.lodTile?.recordCount ?? 0;
+          return;
+        }
+        const children = node.children
+          ? (retainOffscreenCoverage
+              ? node.children
+              : node.children.filter((cid) => visibleOf(nodesById.get(cid)!)))
+          : [];
+        if (node.children && children.length === 0) return;
+        if (children.length > 0 && errorOf(node) > threshold) {
+          for (const cid of children) visit(cid);
+          return;
+        }
+        cost += node.tile?.recordCount ?? node.lodTile?.recordCount ?? 0;
+      };
+      visit(rootId);
+      return cost;
+    };
+
+    for (let trial = 0; trial < 30; trial += 1) {
+      const nodes: GsTileNode[] = [];
+      let totalLeaves = 0;
+      const makeNode = (id: string, depth: number): GsTileNode => {
+        if (depth >= 3 || (depth >= 1 && next() < 0.35)) {
+          const isVisible = depth === 0 || next() < 0.55;
+          const count = 1 + Math.floor(next() * 40);
+          totalLeaves += count;
+          const leaf: GsTileNode = {
+            id,
+            bounds: isVisible ? visibleBounds : offscreenBounds,
+            gaussianCount: count,
+            geometricError: 0,
+            tile: tile(count),
+          };
+          nodes.push(leaf);
+          return leaf;
+        }
+        const left = makeNode(`${id}0`, depth + 1);
+        const right = makeNode(`${id}1`, depth + 1);
+        const hasOffscreen =
+          left.bounds.min[0] > 10 || right.bounds.min[0] > 10;
+        const hasVisible =
+          left.bounds.min[0] < 10 || right.bounds.min[0] < 10;
+        const node: GsTileNode = {
+          id,
+          bounds:
+            depth === 0 || (hasVisible && hasOffscreen)
+              ? unionBounds
+              : hasVisible
+                ? visibleBounds
+                : offscreenBounds,
+          gaussianCount: left.gaussianCount + right.gaussianCount,
+          geometricError: Math.round(next() * 50) / 10,
+          children: [left.id, right.id],
+          lodTile: tile(depth === 0 ? 5 : 1 + Math.floor(next() * 50)),
+        };
+        nodes.push(node);
+        return node;
+      };
+      const rootNode = makeNode("r", 0);
+      const value = manifest();
+      value.source.gaussianCount = totalLeaves;
+      value.nodes = nodes;
+      value.root = rootNode.id;
+      const byId = new Map(nodes.map((node) => [node.id, node]));
+      const previousNodeIds = nodes.filter(() => next() < 0.25).map((node) => node.id);
+
+      for (const retainOffscreenCoverage of [false, true]) {
+        const probe = selectGsTileLod(value, {
+          ...options,
+          previousNodeIds,
+          retainOffscreenCoverage,
+          maximumResidentGaussians: 100_000,
+          maximumProjectedErrorPixels: 100,
+        });
+        expect(probe.effectiveMaximumErrorPixels).toBe(0);
+
+        const parents = new Map<string, string>();
+        for (const node of nodes) {
+          for (const childId of node.children ?? []) parents.set(childId, node.id);
+        }
+        const refined = new Set<string>();
+        for (const id of previousNodeIds) {
+          for (let p = parents.get(id); p !== undefined; p = parents.get(p)) refined.add(p);
+        }
+        const focal = options.viewportHeight / (2 * Math.tan(options.verticalFovRadians / 2));
+        const visibleOf = (node: GsTileNode) => node.bounds.min[0] < 10;
+        const errorOf = (node: GsTileNode) => {
+          if (!visibleOf(node) || !node.children) return 0;
+          const geometricError = node.geometricError ?? 0;
+          const dist = Math.max(10 - node.bounds.max[2], geometricError, 1e-6);
+          const geo = (geometricError * focal) / dist;
+          const half = [
+            (node.bounds.max[0] - node.bounds.min[0]) / 2,
+            (node.bounds.max[1] - node.bounds.min[1]) / 2,
+            (node.bounds.max[2] - node.bounds.min[2]) / 2,
+          ];
+          const radius = Math.hypot(half[0], half[1], half[2]);
+          const centerZ = (node.bounds.min[2] + node.bounds.max[2]) / 2;
+          const depth = 10 - centerZ;
+          const screenRadius = (radius * focal) / Math.max(depth - radius, 1e-6);
+          const foot = Math.min(screenRadius, focal) / 64;
+          return Math.max(geo, foot) / (refined.has(node.id) ? 0.8 : 1);
+        };
+        const thresholds = [...new Set([
+          0,
+          ...nodes.filter((n) => n.children && visibleOf(n)).map(errorOf).filter((e) => e > 0),
+        ])].sort((a, b) => a - b);
+
+        for (const budget of [5, 15, 35, 60, 120]) {
+          const requested = 120;
+          const expected = thresholds.find(
+            (t) => bruteForceCost(byId, rootNode.id, t, retainOffscreenCoverage, errorOf, visibleOf) <= budget,
+          )!;
+          const selection = selectGsTileLod(value, {
+            ...options,
+            previousNodeIds,
+            retainOffscreenCoverage,
+            maximumResidentGaussians: budget,
+            maximumProjectedErrorPixels: requested,
+          });
+          expect(selection.effectiveMaximumErrorPixels).toBeCloseTo(expected, 10);
+          expect(selection.residentGaussians).toBeLessThanOrEqual(budget);
+          expect(selection.residentGaussians).toBe(
+            bruteForceCost(byId, rootNode.id, expected, retainOffscreenCoverage, errorOf, visibleOf),
+          );
+          expect(selection.budgetLimited).toBe(expected > requested);
+        }
+      }
+    }
+  });
 });

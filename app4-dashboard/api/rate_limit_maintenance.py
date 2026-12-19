@@ -11,8 +11,12 @@ logger = logging.getLogger(__name__)
 
 
 def run_rate_limit_maintenance(stop_event: threading.Event) -> None:
-    limiters = [build_tile_rate_limiter(), build_identity_rate_limiter(scope="peer"),
-                build_identity_rate_limiter(scope="credential")]
+    limiters = [
+        build_tile_rate_limiter(),
+        build_identity_rate_limiter(scope="peer"),
+        build_identity_rate_limiter(scope="credential"),
+        build_identity_rate_limiter(scope="session"),
+    ]
     while not stop_event.is_set():
         for limiter in limiters:
             if isinstance(limiter, DatabaseTokenBucketRateLimiter):

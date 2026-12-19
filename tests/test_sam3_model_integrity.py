@@ -117,3 +117,77 @@ def test_local_snapshot_never_downloads_and_verifies_before_loading(monkeypatch,
     with pytest.raises(FileNotFoundError):
         missing.load_model()
     assert len(calls) == 2
+
+
+def test_sam3_run_copies_each_mask_to_cpu_once(monkeypatch, tmp_path):
+    from contextlib import nullcontext
+    import numpy as np
+    from PIL import Image
+
+    tile_path = tmp_path / "tile.png"
+    Image.new("RGB", (8, 8), color=(0, 0, 0)).save(tile_path)
+
+    class FakeTensor:
+        def __init__(self, data):
+            self._data = data
+
+        def tolist(self):
+            return self._data.tolist()
+
+    class CountingMask:
+        def __init__(self, array):
+            self._array = array
+            self.cpu_calls = 0
+
+        def detach(self):
+            return self
+
+        def cpu(self):
+            self.cpu_calls += 1
+            return self
+
+        def numpy(self):
+            return self._array
+
+    mask = CountingMask(np.pad(np.ones((4, 4), dtype=np.uint8), 2))
+    box = FakeTensor(np.array([2.0, 2.0, 6.0, 6.0]))
+
+    class FakeInputs(dict):
+        def to(self, _device):
+            return self
+
+    class FakeModel:
+        def __call__(self, **_kwargs):
+            return object()
+
+    class FakeProcessor:
+        def __call__(self, **_kwargs):
+            return FakeInputs({"original_sizes": FakeTensor(np.array([[8, 8]]))})
+
+        def post_process_instance_segmentation(self, *_args, **_kwargs):
+            return [{"masks": [mask], "boxes": [box], "scores": [0.95]}]
+
+    backend = Sam3Backend(model_sha256="a" * 64)
+    backend.device_type = "cpu"
+    backend._artifact_sha256 = "a" * 64
+    backend._model = FakeModel()
+    backend._processor = FakeProcessor()
+    monkeypatch.setitem(
+        sys.modules,
+        "torch",
+        SimpleNamespace(
+            no_grad=nullcontext,
+            autocast=lambda **_kwargs: nullcontext(),
+        ),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "transformers",
+        SimpleNamespace(Sam3Model=FakeModel, Sam3Processor=FakeProcessor),
+    )
+    monkeypatch.setitem(sys.modules, "shared.detection_masks", SimpleNamespace(mask_polygons=lambda _m: []))
+
+    detections, _attempt = backend.run(str(tile_path), "car", 0.5)
+
+    assert len(detections) == 1
+    assert mask.cpu_calls == 1

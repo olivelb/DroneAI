@@ -59,18 +59,18 @@ minio:
 postgres:
   enabled: false
 
-# Workspaces shown in the dashboard must correspond to volumes mounted in the
-# bounded stage Jobs. Create this claim (or use a cloud CSI provisioner) before
-# install. The fused Kafka worker remains development-only.
+# Concurrent Stage Jobs on separate CPU and GPU nodes use ephemeral per-pod
+# storage backed by S3 manifests. A shared PVC requires a ReadWriteMany storage
+# class to avoid Multi-Attach deadlocks. The fused Kafka worker remains retired.
 colmapWorker:
   enabled: false
   # Workspace configuration for Stage Jobs.
   workVolume:
     drives:
-      - name: cloud-workspace
-        existingClaim: drone-ai-colmap-work
-        label: "Cloud persistent workspace"
-    default: cloud-workspace
+      - name: ephemeral-workspace
+        type: emptyDir
+        label: "Ephemeral node workspace"
+    default: ephemeral-workspace
 
 dashboardApi:
   replicaCount: 2

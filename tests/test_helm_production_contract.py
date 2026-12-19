@@ -121,9 +121,12 @@ def test_production_identity_uses_database_credentials_and_rotatable_secrets() -
     assert "rateLimitBackend: auto" in defaults
     assert "peerRateLimitPerMinute:" in defaults
     assert "credentialRateLimitPerMinute:" in defaults
+    assert "sessionRateLimitPerMinute:" in defaults
     assert "DRONEAI_IDENTITY_RATE_LIMIT_BACKEND" in deployment
     assert "DRONEAI_IDENTITY_PEER_RATE_LIMIT_PER_MINUTE" in deployment
     assert "DRONEAI_IDENTITY_CREDENTIAL_RATE_LIMIT_PER_MINUTE" in deployment
+    assert "DRONEAI_IDENTITY_SESSION_RATE_LIMIT_PER_MINUTE" in deployment
+    assert "DRONEAI_IDENTITY_SESSION_RATE_LIMIT_BURST" in deployment
     assert "DRONEAI_CREDENTIAL_PEPPER" in deployment
     assert "optional: true" in deployment
 
@@ -478,8 +481,10 @@ def test_rendered_api_and_worker_share_custom_rate_limit_settings():
         env = document["spec"]["template"]["spec"]["containers"][0]["env"]
         quotas[name] = {item["name"]: item.get("value") for item in env
                         if "RATE_LIMIT" in item["name"]}
-    assert len(quotas["dashboard-api"]) == 10
+    assert len(quotas["dashboard-api"]) == 12
     assert quotas["dashboard-api"] == quotas["dashboard-control-worker"]
+    assert quotas["dashboard-api"]["DRONEAI_IDENTITY_SESSION_RATE_LIMIT_PER_MINUTE"] == "600"
+    assert quotas["dashboard-api"]["DRONEAI_IDENTITY_SESSION_RATE_LIMIT_BURST"] == "120"
     assert quotas["dashboard-control-worker"]["DRONEAI_IDENTITY_PEER_RATE_LIMIT_BURST"] == "400"
     assert quotas["dashboard-control-worker"]["DRONEAI_TILE_RATE_LIMIT_MAX_CLIENTS"] == "51"
 
@@ -514,3 +519,52 @@ def test_local_sam3_snapshot_is_rendered_for_the_active_controller():
         result = subprocess.run([*command, "--set-string", override], text=True, capture_output=True)
         assert result.returncode != 0
         assert "sam3" in result.stderr.lower()
+
+
+def test_protected_overlays_default_to_ephemeral_stage_workspaces() -> None:
+    import json
+    import shutil
+    import subprocess
+    import pytest
+    import yaml
+
+    if shutil.which("helm") is None:
+        pytest.skip("Helm executable is required for the real rendered contract")
+    digest = "sha256:" + "e" * 64
+    for overlay in ("values-production.example.yaml", "values-ovh-preprod.example.yaml"):
+        args = [
+            "helm", "template", "ws-test", str(CHART),
+            "-f", str(CHART / overlay),
+            "--set-string", f"dashboardApi.image=api@{digest}",
+            "--set-string", f"dashboardFrontend.image=frontend@{digest}",
+            "--set-string", "dashboardApi.proxy.trustedCidrs=10.0.0.0/8",
+            "--set-string", f"stageJobs.sam3.artifactSha256={'e' * 64}",
+        ]
+        if overlay == "values-production.example.yaml":
+            args += [
+                "--set-string", "networkPolicy.externalHttpsCidrs[0]=198.51.100.0/24",
+                "--set-string", "kafka.broker=kafka.test:9093",
+            ]
+        for stage in ("reconstruction", "gaussian_training", "gaussian_filtering",
+                      "rasterization", "detection", "gaussian_viewer"):
+            args += ["--set-string", f"stageJobs.executors.{stage}.image=worker@{digest}"]
+        rendered = subprocess.check_output(args, text=True)
+        documents = [doc for doc in yaml.safe_load_all(rendered) if doc]
+        work_pvcs = [
+            doc for doc in documents
+            if doc.get("kind") == "PersistentVolumeClaim"
+            and doc.get("metadata", {}).get("name") == "drone-ai-colmap-work"
+        ]
+        assert work_pvcs == []
+        worker = next(
+            doc for doc in documents
+            if doc.get("kind") == "Deployment"
+            and doc.get("metadata", {}).get("name") == "dashboard-control-worker"
+        )
+        env = {
+            item["name"]: item.get("value")
+            for item in worker["spec"]["template"]["spec"]["containers"][0]["env"]
+        }
+        assert env["DRONEAI_STAGE_WORK_DRIVE_DEFAULT"] == "ephemeral-workspace"
+        drives = json.loads(env["DRONEAI_STAGE_WORK_DRIVES_JSON"])
+        assert [drive["name"] for drive in drives] == ["ephemeral-workspace"]

@@ -110,7 +110,7 @@ def _xmp_properties(path: str | Path) -> dict[str, str]:
     if not packet:
         return {}
     lowered = packet.lower()
-    if b"<!doctype" in lowered or b"<!entity" in lowered:
+    if b"<!doctype" in lowered or b"<!entity" in lowered or b"<!attlist" in lowered:
         raise ValueError(f"Unsafe XMP declaration in {Path(path).name}")
     try:
         root = ET.fromstring(packet)

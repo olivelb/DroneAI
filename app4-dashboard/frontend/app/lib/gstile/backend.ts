@@ -1,4 +1,5 @@
 import type { GsTileManifest } from "./contracts";
+import type { GsTilePackUrlSource } from "./pack-url-source";
 import type { GsTileRangeScheduler } from "./range-source";
 import type { GsTileDecodeBreakdown } from "./decode-telemetry";
 
@@ -74,6 +75,7 @@ export interface GaussianRenderBackend {
     signal: AbortSignal,
     packUrls?: ReadonlyMap<string, GsTilePackTransportUrls>,
     recommendedView?: GaussianViewFrame | null,
+    packUrlSource?: GsTilePackUrlSource,
   ): Promise<void>;
   setEdgeOpacity?(multiplier: number): void;
   setCamera(camera: GaussianCameraState): void;

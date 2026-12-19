@@ -27,7 +27,7 @@ minio:
 
 postgres:
   enabled: true
-  image: postgis/postgis:16-3.5@sha256:7d7925e334fceb6079c0a5d150e925f192cde2cf1dd78767ca843e2996d39829
+  image: postgis/postgis:16-3.5@sha256:8828b03e9a95269f808abe62aa83215b22a2d3710f54a55e8040327b7b5f9932
   existingSecret: drone-ai-postgres
   passwordSecretKey: password
   password: ""
@@ -74,18 +74,20 @@ storage:
 
 colmapWorker:
   enabled: false
-  # Workspace configuration for Stage Jobs.
+  # Workspace configuration for Stage Jobs. Use ephemeral per-pod storage by
+  # default; a shared PVC across concurrent nodes requires a ReadWriteMany
+  # storage class instead of Cinder ReadWriteOnce.
   workVolume:
     persistentClaim:
-      enabled: true
+      enabled: false
       name: drone-ai-colmap-work
       storageClass: csi-cinder-high-speed
       size: 100Gi
     drives:
-      - name: cloud-workspace
-        existingClaim: drone-ai-colmap-work
-        label: "OVHcloud persistent workspace"
-    default: cloud-workspace
+      - name: ephemeral-workspace
+        type: emptyDir
+        label: "Ephemeral node workspace"
+    default: ephemeral-workspace
 
 dashboardApi:
   replicaCount: 2

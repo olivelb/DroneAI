@@ -277,3 +277,83 @@ def test_pong_keeps_idle_connection_alive_beyond_five_minutes(monkeypatch):
     assert socket.closed is None
     assert len(validations) >= 8  # Pongs never bypass periodic authorization.
     assert socket.messages.count('{"type":"ping"}') == len(validations)
+
+
+def test_status_hub_reserves_quota_atomically_across_concurrent_accepts():
+    async def exercise():
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        class PausingSocket(FakeWebSocket):
+            async def accept(self) -> None:
+                entered.set()
+                await release.wait()
+                self.accepted = True
+
+        hub = realtime.StatusHub(
+            max_connections=1,
+            max_connections_per_organization=10,
+            max_connections_per_credential=10,
+            max_connections_per_peer=10,
+        )
+        first = PausingSocket(peer="peer-a")
+        second = FakeWebSocket(peer="peer-b")
+        first_task = asyncio.create_task(
+            hub.connect(first, "tenant-a:alice", organization_id="tenant-a", credential_id="cred-a", peer="peer-a")
+        )
+        await entered.wait()
+        second_connected = await hub.connect(
+            second, "tenant-a:bob", organization_id="tenant-a", credential_id="cred-b", peer="peer-b"
+        )
+        release.set()
+        first_connected = await first_task
+        return first_connected, second_connected, second, len(hub.connections)
+
+    first_connected, second_connected, second, active = asyncio.run(exercise())
+    assert first_connected is True
+    assert second_connected is False
+    assert second.closed == (4429, "WebSocket connection quota exceeded")
+    assert active == 1
+
+
+def test_status_hub_disconnects_on_history_replay_error():
+    from starlette.websockets import WebSocketDisconnect
+
+    class DisconnectingSocket(FakeWebSocket):
+        async def send_text(self, message: str) -> None:
+            raise WebSocketDisconnect()
+
+    async def exercise():
+        hub = realtime.StatusHub(max_connections=5)
+        hub.remember({"sequence": 1}, "tenant-a:alice")
+        socket = DisconnectingSocket(peer="peer-a")
+        connected = await hub.connect(
+            socket, "tenant-a:alice", organization_id="tenant-a", credential_id="cred-a", peer="peer-a"
+        )
+        return connected, len(hub.connections)
+
+    connected, active = asyncio.run(exercise())
+    assert connected is False
+    assert active == 0
+
+
+def test_status_hub_broadcast_isolates_slow_socket(monkeypatch):
+    monkeypatch.setenv("DRONEAI_WS_SEND_TIMEOUT_SECONDS", "0.05")
+
+    async def exercise():
+        class SlowSocket(FakeWebSocket):
+            async def send_text(self, message: str) -> None:
+                await asyncio.sleep(5)
+
+        hub = realtime.StatusHub(max_connections=5)
+        slow = SlowSocket(peer="peer-slow")
+        fast = FakeWebSocket(peer="peer-fast")
+        await hub.connect(slow, "tenant-a:alice", organization_id="tenant-a", credential_id="cred-1", peer="peer-slow")
+        await hub.connect(fast, "tenant-a:alice", organization_id="tenant-a", credential_id="cred-2", peer="peer-fast")
+        await hub.broadcast('{"ok":true}', "tenant-a:alice")
+        return fast.messages, slow.closed, list(hub.connections.keys()), fast
+
+    messages, slow_closed, remaining, fast = asyncio.run(exercise())
+    assert messages == ['{"ok":true}']
+    assert slow_closed == (1008, "Slow WebSocket consumer")
+    assert remaining == [fast]

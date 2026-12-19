@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import importlib
 import json
 from types import SimpleNamespace
@@ -91,15 +92,25 @@ def _artifact(*, recommended_view: object | None = None) -> SimpleNamespace:
     )
 
 
-def _files(digest: str = "b" * 64, *, zstd: bool = False) -> dict[str, ManifestFile]:
+def _files(
+    digest: str = "b" * 64,
+    *,
+    zstd: bool = False,
+    manifest_bytes: bytes | None = None,
+) -> dict[str, ManifestFile]:
+    raw_manifest = (
+        manifest_bytes
+        if manifest_bytes is not None
+        else json.dumps(_manifest(digest=digest, zstd=zstd)).encode()
+    )
     files = {
         "manifest.json": ManifestFile(
             path="manifest.json",
             role="viewer-manifest",
             blob=ManifestBlob(
                 key="organizations/org-a/blobs/manifest",
-                size_bytes=100,
-                checksum_sha256="e" * 64,
+                size_bytes=len(raw_manifest),
+                checksum_sha256=hashlib.sha256(raw_manifest).hexdigest(),
             ),
         ),
         "packs/pack-0.gstp": ManifestFile(
@@ -242,12 +253,17 @@ def test_descriptor_rejects_invalid_recommended_view(monkeypatch):
 
 
 def test_descriptor_fails_closed_on_pack_integrity_mismatch(monkeypatch):
+    raw_manifest = json.dumps(_manifest()).encode()
     monkeypatch.setattr(viewer, "_latest_viewer_artifact", lambda *_args: _artifact())
-    monkeypatch.setattr(viewer, "resolve_workspace_files", lambda *_args, **_kwargs: _files("f" * 64))
+    monkeypatch.setattr(
+        viewer,
+        "resolve_workspace_files",
+        lambda *_args, **_kwargs: _files("f" * 64, manifest_bytes=raw_manifest),
+    )
     monkeypatch.setattr(
         viewer.storage,
         "get_object_bytes",
-        lambda *_args, **_kwargs: json.dumps(_manifest()).encode(),
+        lambda *_args, **_kwargs: raw_manifest,
     )
 
     with pytest.raises(HTTPException) as error:
@@ -294,9 +310,19 @@ def test_descriptor_signs_separate_streams_and_rejects_mismatched_blob(monkeypat
         payload["packs"][0].update(storage="streams",
             q96Header=struct.pack("<8sHHHHIQI", b"GSTILE1\0", 1, 32, 96, 0, 1, 0, 0).hex())
         files.pop("packs/pack-0.gstp")
+    manifest_bytes = json.dumps(payload).encode()
+    files["manifest.json"] = ManifestFile(
+        path="manifest.json",
+        role="viewer-manifest",
+        blob=ManifestBlob(
+            key="organizations/org-a/blobs/manifest",
+            size_bytes=len(manifest_bytes),
+            checksum_sha256=hashlib.sha256(manifest_bytes).hexdigest(),
+        ),
+    )
     monkeypatch.setattr(viewer, "_latest_viewer_artifact", lambda *_args: _artifact())
     monkeypatch.setattr(viewer, "resolve_workspace_files", lambda *_args, **_kwargs: files)
-    monkeypatch.setattr(viewer.storage, "get_object_bytes", lambda *_args, **_kwargs: json.dumps(payload).encode())
+    monkeypatch.setattr(viewer.storage, "get_object_bytes", lambda *_args, **_kwargs: manifest_bytes)
     monkeypatch.setattr(viewer.storage, "get_presigned_url", lambda key, **_kwargs: "https://objects.example/" + key)
     if corrupt:
         with pytest.raises(HTTPException):
@@ -306,3 +332,38 @@ def test_descriptor_signs_separate_streams_and_rejects_mismatched_blob(monkeypat
         assert ("url" in result["packs"][0]) is (not stream_only)
         assert result["packs"][0]["streams"]["base"]["url"].endswith("/base")
         assert result["packs"][0]["streams"]["sh"]["byteLength"] == 92
+
+
+def test_descriptor_fails_closed_on_manifest_bytes_integrity_mismatch(monkeypatch):
+    expected_bytes = json.dumps(_manifest()).encode()
+    tampered = _manifest()
+    tampered["nodes"][0]["geometricError"] = 42.0
+    tampered_bytes = json.dumps(tampered).encode()
+    signed_calls: list[str] = []
+
+    monkeypatch.setattr(viewer, "_latest_viewer_artifact", lambda *_args: _artifact())
+    monkeypatch.setattr(
+        viewer,
+        "resolve_workspace_files",
+        lambda *_args, **_kwargs: _files(manifest_bytes=expected_bytes),
+    )
+    monkeypatch.setattr(
+        viewer.storage,
+        "get_object_bytes",
+        lambda *_args, **_kwargs: tampered_bytes,
+    )
+    monkeypatch.setattr(
+        viewer.storage,
+        "get_presigned_url",
+        lambda key, **_kwargs: signed_calls.append(key),
+    )
+
+    with pytest.raises(HTTPException) as error:
+        viewer.gaussian_viewer_descriptor(
+            SimpleNamespace(),
+            SimpleNamespace(id=7, organization_id="org-a"),
+        )
+
+    assert error.value.status_code == 502
+    assert "manifest integrity differs" in error.value.detail
+    assert signed_calls == []

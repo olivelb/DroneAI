@@ -1,6 +1,6 @@
 """SAM3 model lifecycle and tile segmentation.
 
-The Kafka entrypoint owns wiring only; this module keeps the heavyweight model
+The Stage Job executor owns wiring only; this module keeps the heavyweight model
 state and image-to-detection conversion behind one reusable boundary.
 """
 
@@ -209,7 +209,8 @@ class Sam3Backend:
         model, processor = self.load_model()
         if self._artifact_sha256 is None or self.device_type is None:
             raise RuntimeError("SAM3 runtime metadata is unavailable after model loading")
-        image = Image.open(tile_path).convert("RGB")
+        with Image.open(tile_path) as raw_image:
+            image = raw_image.convert("RGB")
         inputs = processor(
             images=image,
             text=prompt,
@@ -273,11 +274,12 @@ class Sam3Backend:
         for mask, box, score in zip(masks, boxes, scores, strict=False):
             x1, y1, x2, y2 = [float(value) for value in box.tolist()]
             fallback_box = [[x1, y1], [x2, y1], [x2, y2], [x1, y2]]
+            mask_np = cast(NDArray[Any], mask.detach().cpu().numpy())
             polygon, center_x, center_y = self.contour_to_polygon(
-                cast(NDArray[Any], mask.detach().cpu().numpy()),
+                mask_np,
                 fallback_box,
             )
-            polygons = mask_polygons(cast(NDArray[Any], mask.detach().cpu().numpy()))
+            polygons = mask_polygons(mask_np)
             detections.append(
                 {
                     "polygon": polygon,

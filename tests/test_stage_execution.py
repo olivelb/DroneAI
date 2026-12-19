@@ -597,3 +597,78 @@ def test_result_contract_rejects_non_sha256_content():
             checksum_sha256="NOT-A-CHECKSUM",
             size_bytes=1,
         )
+
+
+def test_concurrent_late_executor_cannot_downgrade_succeeded_stage(execution_sessions):
+    run_id = "9" * 32
+    _mission_with_reconstruction(execution_sessions, run_id)
+    first_context = stage_execution.load_stage_execution_context(run_id, "reconstruction")
+    second_context = stage_execution.load_stage_execution_context(run_id, "reconstruction")
+    result = StageExecutionResult(
+        kind="reconstruction_workspace",
+        uri="s3://drone-ai/missions/mission-9/sparse.tar.zst",
+        checksum_sha256="c" * 64,
+        size_bytes=1234,
+        metadata={"format": "tar.zst"},
+    )
+    stage_execution._publish_result(first_context, result)
+
+    conflicting = StageExecutionResult(
+        kind="reconstruction_workspace",
+        uri="s3://drone-ai/missions/mission-9/other.tar.zst",
+        checksum_sha256="f" * 64,
+        size_bytes=5678,
+        metadata={"format": "tar.zst"},
+    )
+    with pytest.raises(ValueError, match="after status succeeded"):
+        stage_execution._publish_result(second_context, conflicting)
+
+    stage_execution._record_execution_failure(
+        run_id,
+        second_context.organization_id,
+        ValueError("late conflicting failure"),
+    )
+    assert stage_execution._mark_terminal(
+        run_id,
+        second_context.organization_id,
+        "cancelled",
+        None,
+    ) == "succeeded"
+
+    with execution_sessions() as session:
+        mission = session.query(Mission).filter_by(id=first_context.mission_id).one()
+        mission.status = "cancelled"
+    control = stage_execution.StageExecutionControl(run_id, second_context.organization_id)
+    assert control.heartbeat() is False
+
+    with execution_sessions() as session:
+        reconstruction = session.query(MissionStageRun).filter_by(run_id=run_id).one()
+        training = session.query(MissionStageRun).filter_by(stage="gaussian_training").one()
+        assert reconstruction.status == "succeeded"
+        assert reconstruction.error_message is None
+        assert training.status == "queued"
+        assert session.query(MissionArtifact).count() == 1
+
+
+def test_duplicate_identical_publish_is_idempotent_on_succeeded_stage(execution_sessions):
+    run_id = "d" * 32
+    _mission_with_reconstruction(execution_sessions, run_id)
+    first_context = stage_execution.load_stage_execution_context(run_id, "reconstruction")
+    second_context = stage_execution.load_stage_execution_context(run_id, "reconstruction")
+    result = StageExecutionResult(
+        kind="reconstruction_workspace",
+        uri="s3://drone-ai/missions/mission-d/sparse.tar.zst",
+        checksum_sha256="c" * 64,
+        size_bytes=1234,
+        metadata={"format": "tar.zst"},
+    )
+    first_artifact = stage_execution._publish_result(first_context, result)
+    second_artifact = stage_execution._publish_result(second_context, result)
+
+    assert second_artifact == first_artifact
+    with execution_sessions() as session:
+        reconstruction = session.query(MissionStageRun).filter_by(run_id=run_id).one()
+        training = session.query(MissionStageRun).filter_by(stage="gaussian_training").one()
+        assert reconstruction.status == "succeeded"
+        assert training.status == "queued"
+        assert session.query(MissionArtifact).count() == 1

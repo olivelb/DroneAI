@@ -884,3 +884,92 @@ def test_header_transport_failure_retains_recoverable_intent(upload_session, fak
     assert result["status"] == "completed"
     assert fake_storage["state"]["complete_calls"] == 1
     assert uploads.finalize_upload_session(upload_session, response["session_id"], principal)["status"] == "done"
+
+
+def test_list_parts_nosuchupload_fails_session_when_object_absent(
+    upload_session,
+    fake_storage,
+    monkeypatch,
+):
+    principal = security.Principal("operator-1", "operator")
+    response = uploads.create_upload_session(
+        upload_session,
+        uploads.UploadSessionRequest(
+            dataset_name="missing-list-parts",
+            files=[{"name": "photo.jpg", "size": 1024}],
+        ),
+        principal,
+    )
+    upload_session.commit()
+    descriptor = response["files"][0]
+
+    class MissingUploadError(RuntimeError):
+        response = {"Error": {"Code": "NoSuchUpload"}}
+
+    monkeypatch.setattr(
+        uploads.storage,
+        "list_multipart_parts",
+        lambda *_args: (_ for _ in ()).throw(MissingUploadError()),
+    )
+
+    with pytest.raises(HTTPException) as error:
+        uploads.complete_upload_file(
+            upload_session,
+            response["session_id"],
+            descriptor["file_id"],
+            uploads.CompleteUploadFileRequest(parts=[{"part_number": 1, "etag": '"part-1"'}]),
+            principal,
+        )
+
+    assert error.value.status_code == 422
+    assert upload_session.query(DatasetUploadFile).one().status == "failed"
+    assert upload_session.query(DatasetUploadSession).one().status == "failed"
+
+
+def test_list_parts_nosuchupload_converges_when_object_already_completed(
+    upload_session,
+    fake_storage,
+    monkeypatch,
+):
+    principal = security.Principal("operator-1", "operator")
+    response = uploads.create_upload_session(
+        upload_session,
+        uploads.UploadSessionRequest(
+            dataset_name="raced-list-parts",
+            files=[{"name": "photo.jpg", "size": 1024}],
+        ),
+        principal,
+    )
+    upload_session.commit()
+    descriptor = response["files"][0]
+    fake_storage["completed"][descriptor["s3_key"]] = 1024
+
+    class MissingUploadError(RuntimeError):
+        response = {"Error": {"Code": "NoSuchUpload"}}
+
+    def raced_list_parts(key, _upload_id):
+        fake_storage["object_info"][key] = {
+            "key": key,
+            "size": 1024,
+            "etag": '"etag-1"',
+            "content_type": "image/jpeg",
+            "metadata": {
+                "droneai-upload-session": response["session_id"],
+                "droneai-upload-file": descriptor["file_id"],
+                "expected-size": "1024",
+            },
+        }
+        raise MissingUploadError()
+
+    monkeypatch.setattr(uploads.storage, "list_multipart_parts", raced_list_parts)
+
+    result = uploads.complete_upload_file(
+        upload_session,
+        response["session_id"],
+        descriptor["file_id"],
+        uploads.CompleteUploadFileRequest(parts=[{"part_number": 1, "etag": '"part-1"'}]),
+        principal,
+    )
+
+    assert result["status"] == "completed"
+    assert upload_session.query(DatasetUploadFile).one().status == "completed"

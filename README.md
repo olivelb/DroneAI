@@ -200,6 +200,6 @@ model weights retain their own licenses; review
 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) and the
 [`DroneGS GPL register`](docs/dronegs/GPL_COMPONENTS.md) before redistribution.
 
-### Viewer GSTile natif Windows
+### Native Windows GSTile viewer
 
-Le [viewer portable C++ / Direct3D](native-viewer/README.md) ouvre les bundles GSTile V4 directement depuis un dossier local ou reseau. Les [mesures Windows](native-viewer/QUALIFICATION.md) documentent la comparaison avec WebGPU.
+The [portable C++ / Direct3D viewer](native-viewer/README.md) opens GSTile V4 bundles directly from a local or network folder. The [Windows benchmarks](native-viewer/QUALIFICATION.md) document the comparison with WebGPU.

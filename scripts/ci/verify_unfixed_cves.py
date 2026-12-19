@@ -45,13 +45,11 @@ def _unfixed_findings(report: Any) -> set[VulnerabilityFinding]:
     return findings
 
 
-def verify_unfixed_cves(
-    report: Any,
+def validate_waiver_registry(
     waiver_document: Any,
     *,
-    image: str,
     today: dt.date,
-) -> set[VulnerabilityFinding]:
+) -> set[tuple[str, str, str, str]]:
     if not isinstance(waiver_document, dict) or not isinstance(
         waiver_document.get("waivers"), list
     ):
@@ -79,7 +77,17 @@ def verify_unfixed_cves(
                 f"duplicate waiver for {waiver['id']} {waiver['package']}@{waiver['installed_version']} and {waiver['image']}"
             )
         active.add(key)
+    return active
 
+
+def verify_unfixed_cves(
+    report: Any,
+    waiver_document: Any,
+    *,
+    image: str,
+    today: dt.date,
+) -> set[VulnerabilityFinding]:
+    active = validate_waiver_registry(waiver_document, today=today)
     findings = _unfixed_findings(report)
     unwaived = sorted(
         f"{identifier} {package}@{version}"
@@ -95,15 +103,24 @@ def verify_unfixed_cves(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--report", type=Path, required=True)
-    parser.add_argument("--image", required=True)
+    parser.add_argument("--report", type=Path)
+    parser.add_argument("--image")
     parser.add_argument("--waivers", type=Path, required=True)
+    parser.add_argument("--check-registry", action="store_true")
     parser.add_argument("--today", type=dt.date.fromisoformat, default=dt.datetime.now(dt.UTC).date())
     args = parser.parse_args()
 
+    waiver_document = json.loads(args.waivers.read_text(encoding="utf-8"))
+    if args.check_registry:
+        active = validate_waiver_registry(waiver_document, today=args.today)
+        print(f"{args.waivers}: {len(active)} active waiver(s) as of {args.today}")
+        return 0
+    if args.report is None or not args.image:
+        parser.error("--report and --image are required unless --check-registry is set")
+
     findings = verify_unfixed_cves(
         json.loads(args.report.read_text(encoding="utf-8")),
-        json.loads(args.waivers.read_text(encoding="utf-8")),
+        waiver_document,
         image=args.image,
         today=args.today,
     )

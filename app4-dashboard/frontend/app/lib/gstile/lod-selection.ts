@@ -336,20 +336,12 @@ export const selectGsTileLod = (
     };
   };
 
-  const finestCut = buildCut(0);
-  const finestFits = finestCut.residentGaussians <= options.maximumResidentGaussians;
-  const requestedCut = buildCut(options.maximumProjectedErrorPixels);
-  const budgetLimited =
-    !finestFits && requestedCut.residentGaussians > options.maximumResidentGaussians;
-
   // Use the strictest *global* SSE that fits the resident budget. Cesium's
   // memory-adjusted SSE raises the threshold when the requested cut is too
   // expensive; PlayCanvas' streamed SOG balancer also spends spare budget by
-  // moving the closest nodes to a finer LOD. Doing both here is essential:
-  // stopping at the nominal quality threshold left several million splats of
-  // headroom unused and allowed large moment-matched proxies to remain visibly
-  // blurred during close inspection. A single global threshold preserves a
-  // spatially coherent cut and avoids checkerboard refinement.
+  // moving the closest nodes to a finer LOD. A single global threshold keeps
+  // the cut spatially coherent, and a difference-array sweep finds the exact
+  // minimum feasible threshold even when culling makes cost non-monotone.
   const candidateErrors = [...new Set([
     0,
     ...manifest.nodes
@@ -357,27 +349,68 @@ export const selectGsTileLod = (
       .map((node) => projection(node).errorPixels)
       .filter((error) => Number.isFinite(error) && error > 0),
   ])].sort((left, right) => left - right);
-  let lower = 0;
-  // Offscreen leaves can make full detail cheaper than intermediate proxies.
-  // Check it before the threshold search, whose cost need not be monotone.
-  let upper = finestFits ? -1 : candidateErrors.length - 1;
-  let selectedCut: LodCut | null = finestFits ? finestCut : null;
-  let effectiveMaximumErrorPixels = finestFits ? 0 : candidateErrors.at(-1) ?? 0;
-  while (lower <= upper) {
-    const middle = Math.floor((lower + upper) / 2);
-    const candidateError = candidateErrors[middle];
-    const cut = buildCut(candidateError);
-    if (cut.residentGaussians <= options.maximumResidentGaussians) {
-      selectedCut = cut;
-      effectiveMaximumErrorPixels = candidateError;
-      upper = middle - 1;
+  const errorIndex = new Map(
+    candidateErrors.map((value, index) => [value, index]),
+  );
+  const costDeltas = new Array<number>(candidateErrors.length + 1).fill(0);
+  const addInterval = (lowError: number, highError: number, weight: number) => {
+    const lowIndex = errorIndex.get(lowError);
+    const highIndex =
+      highError === Number.POSITIVE_INFINITY
+        ? candidateErrors.length
+        : errorIndex.get(highError);
+    if (
+      lowIndex !== undefined &&
+      highIndex !== undefined &&
+      lowIndex < highIndex
+    ) {
+      costDeltas[lowIndex] += weight;
+      costDeltas[highIndex] -= weight;
+    }
+  };
+  const accumulateIntervals = (node: GsTileNode, enterError: number) => {
+    const projected = projection(node);
+    if (!projected.visible) {
+      if (options.retainOffscreenCoverage) {
+        addInterval(0, enterError, representationCount(node));
+      }
+      return;
+    }
+    const children = childrenOf(node);
+    if (node.children && children.length === 0) return;
+    if (children.length > 0 && projected.errorPixels > 0) {
+      if (
+        Number.isFinite(projected.errorPixels) &&
+        projected.errorPixels < enterError
+      ) {
+        addInterval(
+          projected.errorPixels,
+          enterError,
+          representationCount(node),
+        );
+      }
+      const childEnter = Math.min(enterError, projected.errorPixels);
+      for (const child of children) accumulateIntervals(child, childEnter);
     } else {
-      lower = middle + 1;
+      addInterval(0, enterError, representationCount(node));
+    }
+  };
+  accumulateIntervals(root, Number.POSITIVE_INFINITY);
+  let runningCost = 0;
+  let effectiveMaximumErrorPixels: number | null = null;
+  for (let index = 0; index < candidateErrors.length; index += 1) {
+    runningCost += costDeltas[index];
+    if (runningCost <= options.maximumResidentGaussians) {
+      effectiveMaximumErrorPixels = candidateErrors[index];
+      break;
     }
   }
-  if (!selectedCut) {
+  if (effectiveMaximumErrorPixels === null) {
     throw new Error("GSTile hierarchy cannot satisfy the resident splat budget");
   }
+  const selectedCut = buildCut(effectiveMaximumErrorPixels);
+  const budgetLimited =
+    effectiveMaximumErrorPixels > options.maximumProjectedErrorPixels;
   if (
     options.includeSiblingLeaves &&
     selectedCut.selectedProxyNodes === 0 &&

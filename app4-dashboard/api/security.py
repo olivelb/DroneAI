@@ -150,8 +150,10 @@ def build_tile_rate_limiter() -> RateLimiter:
 def build_identity_rate_limiter(*, scope: str) -> RateLimiter:
     """Build one pre-authentication limiter without authenticating a request."""
 
-    if scope not in {"peer", "credential"}:
-        raise ValueError("identity rate-limit scope must be peer or credential")
+    if scope not in {"peer", "credential", "session"}:
+        raise ValueError(
+            "identity rate-limit scope must be peer, credential, or session"
+        )
     backend = os.getenv(
         "DRONEAI_IDENTITY_RATE_LIMIT_BACKEND",
         "",
@@ -163,8 +165,8 @@ def build_identity_rate_limiter(*, scope: str) -> RateLimiter:
             "Production requires database-backed identity rate limiting"
         )
     prefix = f"DRONEAI_IDENTITY_{scope.upper()}_RATE_LIMIT"
-    default_rate = "600" if scope == "peer" else "60"
-    default_burst = "120" if scope == "peer" else "10"
+    default_rate = "60" if scope == "credential" else "600"
+    default_burst = "10" if scope == "credential" else "120"
     requests_per_minute = int(
         os.getenv(f"{prefix}_PER_MINUTE", default_rate)
     )
@@ -196,6 +198,7 @@ identity_peer_rate_limiter = build_identity_rate_limiter(scope="peer")
 identity_credential_rate_limiter = build_identity_rate_limiter(
     scope="credential"
 )
+identity_session_rate_limiter = build_identity_rate_limiter(scope="session")
 
 
 def static_bootstrap_allowed() -> bool:

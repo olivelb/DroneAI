@@ -172,6 +172,29 @@ def mark_credential_revoked(
     record.revocation_reason = reason
 
 
+def _load_identity_row(
+    session: Session,
+    *,
+    credential_id: str,
+    member_id: str | None = None,
+) -> tuple[ApiCredential, OrganizationMember, Organization] | None:
+    query = (
+        session.query(ApiCredential, OrganizationMember, Organization)
+        .join(OrganizationMember, ApiCredential.member_id == OrganizationMember.id)
+        .join(Organization, ApiCredential.organization_id == Organization.id)
+        .filter(
+            ApiCredential.id == credential_id,
+            OrganizationMember.organization_id == ApiCredential.organization_id,
+        )
+    )
+    if member_id is not None:
+        query = query.filter(OrganizationMember.id == member_id)
+    row = query.first()
+    if row is None:
+        return None
+    return cast(tuple[ApiCredential, OrganizationMember, Organization], tuple(row))
+
+
 def authenticate_credential(
     session: Session,
     token: str,
@@ -181,23 +204,18 @@ def authenticate_credential(
     credential_id = credential_id_from_token(token)
     if credential_id is None:
         return None
-    credential = session.get(ApiCredential, credential_id)
-    if credential is None or credential.status != "active":
+    row = _load_identity_row(session, credential_id=credential_id)
+    if row is None:
+        return None
+    credential, member, organization = row
+    if credential.status != "active":
         return None
     if not secrets.compare_digest(credential.secret_hash, credential_hash(token)):
         return None
     now = datetime.now(UTC)
     if credential_is_expired(credential.expires_at, now):
         return None
-    member = session.get(OrganizationMember, credential.member_id)
-    organization = session.get(Organization, credential.organization_id)
-    if (
-        member is None
-        or member.organization_id != credential.organization_id
-        or member.status != "active"
-        or organization is None
-        or organization.status != "active"
-    ):
+    if member.status != "active" or organization.status != "active":
         return None
     if update_last_used and should_update_credential_last_used(
         credential.last_used_at,
@@ -221,21 +239,21 @@ def validate_session_identity(
     credential_id: str,
     auth_version: int,
 ) -> AuthenticatedIdentity | None:
-    credential = session.get(ApiCredential, credential_id)
-    member = session.get(OrganizationMember, member_id)
+    row = _load_identity_row(
+        session,
+        credential_id=credential_id,
+        member_id=member_id,
+    )
+    if row is None:
+        return None
+    credential, member, organization = row
     if (
-        credential is None
-        or credential.member_id != member_id
-        or credential.status != "active"
+        credential.status != "active"
         or credential_is_expired(credential.expires_at, datetime.now(UTC))
-        or member is None
         or member.status != "active"
         or member.auth_version != auth_version
-        or member.organization_id != credential.organization_id
+        or organization.status != "active"
     ):
-        return None
-    organization = session.get(Organization, member.organization_id)
-    if organization is None or organization.status != "active":
         return None
     return AuthenticatedIdentity(
         subject=member.subject,

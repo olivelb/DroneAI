@@ -46,4 +46,22 @@ describe("CSP proxy", () => {
       "http://127.0.0.1:*",
     );
   });
+
+  it("ignores malformed CSP origins without throwing", () => {
+    const previous = process.env.DRONEAI_CSP_ORIGINS;
+    process.env.DRONEAI_CSP_ORIGINS = "not-a-valid-url, https://api.example.com/path";
+    try {
+      const response = proxy(new NextRequest("https://droneai.example.com/"));
+      const reportOnly = response.headers.get("content-security-policy-report-only") ?? "";
+      expect(reportOnly).toContain("https://api.example.com");
+      expect(reportOnly).toContain("wss://api.example.com");
+      expect(reportOnly).not.toContain("not-a-valid-url");
+    } finally {
+      if (previous === undefined) {
+        delete process.env.DRONEAI_CSP_ORIGINS;
+      } else {
+        process.env.DRONEAI_CSP_ORIGINS = previous;
+      }
+    }
+  });
 });
