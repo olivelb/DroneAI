@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
+from pathlib import Path
 
 import pytest
 
@@ -105,3 +106,47 @@ def test_unfixed_findings_fail_closed_without_package_identity(missing: str) -> 
             image="drone-ia",
             today=dt.date(2026, 8, 30),
         )
+
+
+def test_validate_waiver_registry_accepts_active_and_rejects_expired() -> None:
+    from scripts.ci.verify_unfixed_cves import validate_waiver_registry
+
+    active = validate_waiver_registry(
+        {"waivers": [_waiver("CVE-2026-0001", expires="2026-09-30")]},
+        today=dt.date(2026, 9, 30),
+    )
+    assert active == {("CVE-2026-0001", "drone-ia", "openssl", "3.0.0")}
+
+    with pytest.raises(ValueError, match="expired"):
+        validate_waiver_registry(
+            {"waivers": [_waiver("CVE-2026-0001", expires="2026-09-29")]},
+            today=dt.date(2026, 9, 30),
+        )
+
+
+def test_check_registry_cli_mode(tmp_path) -> None:
+    import json
+    import subprocess
+    import sys
+
+    waivers_path = tmp_path / "waivers.json"
+    waivers_path.write_text(
+        json.dumps({"waivers": [_waiver("CVE-2026-0001", expires="2026-09-30")]}),
+        encoding="utf-8",
+    )
+    script = str(Path(__file__).resolve().parents[1] / "scripts" / "ci" / "verify_unfixed_cves.py")
+    ok = subprocess.run(
+        [sys.executable, script, "--check-registry", "--waivers", str(waivers_path), "--today", "2026-09-30"],
+        capture_output=True,
+        text=True,
+    )
+    assert ok.returncode == 0
+    assert "1 active waiver(s)" in ok.stdout
+
+    expired = subprocess.run(
+        [sys.executable, script, "--check-registry", "--waivers", str(waivers_path), "--today", "2026-10-01"],
+        capture_output=True,
+        text=True,
+    )
+    assert expired.returncode != 0
+    assert "expired" in expired.stderr

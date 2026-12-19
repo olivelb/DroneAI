@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -83,24 +82,34 @@ class RequestBodyLimitMiddleware:
             )(scope, receive, send)
 
 
+class CookieCsrfGuardMiddleware(rate_limit.HttpAsgiMiddleware):
+    """Pure ASGI CSRF Origin guard for cookie-authenticated mutations."""
+
+    async def handle_http(
+        self,
+        request: Request,
+        scope: Scope,
+        receive: Receive,
+        send: Send,
+    ) -> None:
+        try:
+            security.enforce_cookie_csrf(request)
+        except HTTPException as error:
+            await JSONResponse(
+                status_code=error.status_code,
+                content={"detail": error.detail},
+            )(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
 def configure_http_middleware(application: FastAPI) -> None:
     application.add_exception_handler(StarletteHTTPException, api_error_response)
     application.add_exception_handler(Exception, api_error_response)
     application.add_middleware(rate_limit.RasterTileRateLimitMiddleware)
     application.add_middleware(rate_limit.OrganizationRequestQuotaMiddleware)
     application.add_middleware(rate_limit.IdentityRateLimitMiddleware)
-
-    async def cookie_csrf_guard(request: Request, call_next: Any) -> Any:
-        try:
-            security.enforce_cookie_csrf(request)
-        except HTTPException as error:
-            return JSONResponse(
-                status_code=error.status_code,
-                content={"detail": error.detail},
-            )
-        return await call_next(request)
-
-    application.middleware("http")(cookie_csrf_guard)
+    application.add_middleware(CookieCsrfGuardMiddleware)
     application.middleware("http")(operational_metrics_middleware)
     application.add_middleware(
         RequestBodyLimitMiddleware,

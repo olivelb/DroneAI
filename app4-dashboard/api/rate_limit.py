@@ -5,13 +5,12 @@ from __future__ import annotations
 import logging
 import math
 import os
-from collections.abc import Awaitable, Callable
 
 from fastapi import HTTPException, Request, status
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
-from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.responses import Response
+from starlette.datastructures import MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from shared.database import get_session
 from shared.identity import credential_id_from_token
@@ -30,6 +29,42 @@ BODY_CREDENTIAL_PATHS = {
 PUBLIC_IDENTITY_EXEMPT_PATHS = {"/", "/live", "/ready"}
 
 
+class HttpAsgiMiddleware:
+    """Pure ASGI base that passes non-HTTP scopes straight through."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        await self.handle_http(Request(scope, receive=receive), scope, receive, send)
+
+    async def handle_http(
+        self,
+        request: Request,
+        scope: Scope,
+        receive: Receive,
+        send: Send,
+    ) -> None:
+        await self.app(scope, receive, send)
+
+
+def _send_with_default_headers(
+    send: Send,
+    extra_headers: dict[str, str],
+) -> Send:
+    async def send_wrapper(message: Message) -> None:
+        if message["type"] == "http.response.start":
+            headers = MutableHeaders(scope=message)
+            for name, value in extra_headers.items():
+                headers.setdefault(name, value)
+        await send(message)
+
+    return send_wrapper
+
+
 def _unverified_request_token(request: Request) -> str | None:
     api_key = request.headers.get("x-api-key")
     if api_key:
@@ -42,7 +77,7 @@ def _unverified_request_token(request: Request) -> str | None:
     return str(cookie).strip() if cookie else None
 
 
-def _public_credential_identity(token: str | None) -> str | None:
+def _raw_public_credential_identity(token: str | None) -> str | None:
     if not token:
         return None
     for realm, parser in (
@@ -53,14 +88,22 @@ def _public_credential_identity(token: str | None) -> str | None:
         public_id = parser(token)
         if public_id is not None:
             return f"{realm}:{public_id}"
-    return security._session_public_credential_identity(token)
+    return None
+
+
+def _public_credential_identity(token: str | None) -> str | None:
+    if not token:
+        return None
+    return _raw_public_credential_identity(token) or security._session_public_credential_identity(token)
 
 
 def consume_identity_rate_limit(
     request: Request,
     token: str | None = None,
+    *,
+    session_bucket: bool = False,
 ) -> tuple[float | None, int]:
-    """Consume peer-wide and public-credential buckets without a DB lookup."""
+    """Consume peer-wide and public-credential or session buckets without a DB lookup."""
 
     peer = request.client.host if request.client else "unknown"
     retry_after = security.identity_peer_rate_limiter.consume(f"identity:peer:{peer}")
@@ -69,10 +112,34 @@ def consume_identity_rate_limit(
             retry_after,
             security.identity_peer_rate_limiter.requests_per_minute,
         )
-    public_identity = _public_credential_identity(token if token is not None else _unverified_request_token(request))
-    if public_identity is None:
+    raw_token = token if token is not None else _unverified_request_token(request)
+    raw_identity = _raw_public_credential_identity(raw_token)
+    if raw_identity is not None:
+        retry_after = security.identity_credential_rate_limiter.consume(
+            f"identity:credential:{raw_identity}"
+        )
+        return (
+            retry_after,
+            security.identity_credential_rate_limiter.requests_per_minute,
+        )
+    session_identity = (
+        security._session_public_credential_identity(raw_token)
+        if raw_token
+        else None
+    )
+    if session_identity is None:
         return None, security.identity_peer_rate_limiter.requests_per_minute
-    retry_after = security.identity_credential_rate_limiter.consume(f"identity:credential:{public_identity}")
+    if session_bucket:
+        retry_after = security.identity_session_rate_limiter.consume(
+            f"identity:session:{session_identity}"
+        )
+        return (
+            retry_after,
+            security.identity_session_rate_limiter.requests_per_minute,
+        )
+    retry_after = security.identity_credential_rate_limiter.consume(
+        f"identity:credential:{session_identity}"
+    )
     return (
         retry_after,
         security.identity_credential_rate_limiter.requests_per_minute,
@@ -82,11 +149,17 @@ def consume_identity_rate_limit(
 def enforce_identity_rate_limit(
     request: Request,
     token: str | None = None,
+    *,
+    session_bucket: bool = False,
 ) -> None:
     """Fail closed before an identity credential causes database work."""
 
     try:
-        retry_after, limit = consume_identity_rate_limit(request, token)
+        retry_after, limit = consume_identity_rate_limit(
+            request,
+            token,
+            session_bucket=session_bucket,
+        )
     except Exception as error:
         logger.exception("Identity rate limiter unavailable")
         raise HTTPException(
@@ -105,14 +178,16 @@ def enforce_identity_rate_limit(
         )
 
 
-class IdentityRateLimitMiddleware(BaseHTTPMiddleware):  # type: ignore[misc]
+class IdentityRateLimitMiddleware(HttpAsgiMiddleware):
     """Protect every token-bearing request before authentication reaches DB."""
 
-    async def dispatch(
+    async def handle_http(
         self,
         request: Request,
-        call_next: Callable[[Request], Awaitable[Response]],
-    ) -> Response:
+        scope: Scope,
+        receive: Receive,
+        send: Send,
+    ) -> None:
         token = _unverified_request_token(request)
         identity_path = request.url.path.startswith(("/auth", "/platform"))
         skip = (request.method, request.url.path) in BODY_CREDENTIAL_PATHS or (
@@ -120,16 +195,24 @@ class IdentityRateLimitMiddleware(BaseHTTPMiddleware):  # type: ignore[misc]
         )
         exempt_public = request.method == "OPTIONS" or request.url.path in PUBLIC_IDENTITY_EXEMPT_PATHS
         if skip or exempt_public or (not identity_path and token is None):
-            return await call_next(request)
+            await self.app(scope, receive, send)
+            return
         try:
-            await run_in_threadpool(enforce_identity_rate_limit, request, token)
+            await run_in_threadpool(
+                lambda: enforce_identity_rate_limit(
+                    request,
+                    token,
+                    session_bucket=not identity_path,
+                )
+            )
         except HTTPException as error:
-            return JSONResponse(
+            await JSONResponse(
                 status_code=error.status_code,
                 content={"detail": error.detail},
                 headers=error.headers,
-            )
-        return await call_next(request)
+            )(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
 
 
 def organization_request_quotas_enabled() -> bool:
@@ -155,12 +238,14 @@ def rate_limit_identity(request: Request) -> str:
     return f"peer:{peer}"
 
 
-class RasterTileRateLimitMiddleware(BaseHTTPMiddleware):  # type: ignore[misc]
-    async def dispatch(
+class RasterTileRateLimitMiddleware(HttpAsgiMiddleware):
+    async def handle_http(
         self,
         request: Request,
-        call_next: Callable[[Request], Awaitable[Response]],
-    ) -> Response:
+        scope: Scope,
+        receive: Receive,
+        send: Send,
+    ) -> None:
         is_tile_request = (
             request.method == "GET"
             and request.url.path.startswith("/maps/")
@@ -168,45 +253,52 @@ class RasterTileRateLimitMiddleware(BaseHTTPMiddleware):  # type: ignore[misc]
             and request.url.path.endswith(".png")
         )
         if not is_tile_request:
-            return await call_next(request)
+            await self.app(scope, receive, send)
+            return
 
         identity = await run_in_threadpool(rate_limit_identity, request)
         retry_after = await run_in_threadpool(
-            security.tile_rate_limiter.consume, identity,
+            security.tile_rate_limiter.consume,
+            identity,
         )
         if retry_after is not None:
-            return JSONResponse(
+            await JSONResponse(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 content={"detail": "Raster tile rate limit exceeded"},
                 headers={"Retry-After": str(max(1, math.ceil(retry_after)))},
-            )
-        response = await call_next(request)
-        response.headers.setdefault(
-            "X-RateLimit-Limit",
-            str(security.tile_rate_limiter.requests_per_minute),
+            )(scope, receive, send)
+            return
+        wrapped_send = _send_with_default_headers(
+            send,
+            {"X-RateLimit-Limit": str(security.tile_rate_limiter.requests_per_minute)},
         )
-        return response
+        await self.app(scope, receive, wrapped_send)
 
 
-class OrganizationRequestQuotaMiddleware(BaseHTTPMiddleware):  # type: ignore[misc]
+class OrganizationRequestQuotaMiddleware(HttpAsgiMiddleware):
     """Enforce an optional commercial request budget across API replicas."""
 
-    async def dispatch(
+    async def handle_http(
         self,
         request: Request,
-        call_next: Callable[[Request], Awaitable[Response]],
-    ) -> Response:
+        scope: Scope,
+        receive: Receive,
+        send: Send,
+    ) -> None:
         if not organization_request_quotas_enabled():
-            return await call_next(request)
+            await self.app(scope, receive, send)
+            return
         if request.method == "OPTIONS" or request.url.path in {
             "/",
             "/live",
             "/ready",
         }:
-            return await call_next(request)
+            await self.app(scope, receive, send)
+            return
         principal = await run_in_threadpool(security.authenticate_request, request)
         if principal is None or principal.realm != "tenant":
-            return await call_next(request)
+            await self.app(scope, receive, send)
+            return
         try:
             decision = await run_in_threadpool(
                 lambda: _consume_organization_request(
@@ -219,12 +311,13 @@ class OrganizationRequestQuotaMiddleware(BaseHTTPMiddleware):  # type: ignore[mi
                 "Organization request quota failed for %s",
                 principal.organization_id,
             )
-            return JSONResponse(
+            await JSONResponse(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 content={"detail": "Organization request quota unavailable"},
-            )
+            )(scope, receive, send)
+            return
         if decision.retry_after_seconds is not None:
-            return JSONResponse(
+            await JSONResponse(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 content={"detail": "Organization request quota exceeded"},
                 headers={
@@ -232,15 +325,17 @@ class OrganizationRequestQuotaMiddleware(BaseHTTPMiddleware):  # type: ignore[mi
                     "X-RateLimit-Scope": "organization",
                     "X-RateLimit-Limit": str(decision.requests_per_minute),
                 },
-            )
-        response = await call_next(request)
+            )(scope, receive, send)
+            return
         if decision.requests_per_minute is not None:
-            response.headers.setdefault("X-RateLimit-Scope", "organization")
-            response.headers.setdefault(
-                "X-RateLimit-Limit",
-                str(decision.requests_per_minute),
+            send = _send_with_default_headers(
+                send,
+                {
+                    "X-RateLimit-Scope": "organization",
+                    "X-RateLimit-Limit": str(decision.requests_per_minute),
+                },
             )
-        return response
+        await self.app(scope, receive, send)
 
 
 def _consume_organization_request(

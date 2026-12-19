@@ -182,6 +182,8 @@ colmapWorker:
       enabled: false
       name: drone-ai-colmap-work
       storageClass: ""
+      accessModes:
+        - ReadWriteOnce
       size: 100Gi
     # Available work drives mounted into the pod.
     # The user picks one per-mission from the dashboard UI.
@@ -260,6 +262,8 @@ dashboardApi:
     peerRateLimitBurst: "120"
     credentialRateLimitPerMinute: "60"
     credentialRateLimitBurst: "10"
+    sessionRateLimitPerMinute: "600"
+    sessionRateLimitBurst: "120"
     rateLimitMaxClients: "100000"
     existingSecret: ""
     secretKey: api-keys.json

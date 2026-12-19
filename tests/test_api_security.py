@@ -903,7 +903,6 @@ def test_cors_wraps_early_rejections(monkeypatch, code):
 def test_slow_authentication_does_not_block_the_event_loop(monkeypatch):
     import asyncio
     import threading
-    from fastapi.responses import Response
     started = threading.Event()
     release = threading.Event()
     def authenticate(request):
@@ -913,15 +912,22 @@ def test_slow_authentication_does_not_block_the_event_loop(monkeypatch):
     monkeypatch.setattr(security, "authenticate_request", authenticate)
     monkeypatch.setenv("DRONEAI_ORGANIZATION_REQUEST_QUOTAS_ENABLED", "true")
     async def run():
-        middleware = rate_limit.OrganizationRequestQuotaMiddleware(lambda *args: None)
-        request = Request({"type": "http", "method": "GET", "path": "/missions", "headers": []})
-        async def next_request(request):
-            return Response()
-        task = asyncio.create_task(middleware.dispatch(request, next_request))
+        messages = []
+        async def downstream(_scope, _receive, send):
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b""})
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+        async def send(message):
+            messages.append(message)
+        middleware = rate_limit.OrganizationRequestQuotaMiddleware(downstream)
+        scope = {"type": "http", "method": "GET", "path": "/missions", "headers": []}
+        task = asyncio.create_task(middleware(scope, receive, send))
         while not started.is_set():
             await asyncio.sleep(0.001)
         release.set()
-        assert (await task).status_code == 200
+        await task
+        assert messages[0]["status"] == 200
     asyncio.run(run())
 
 
@@ -931,3 +937,78 @@ def test_signed_cookie_and_credential_share_identity_bucket(monkeypatch):
     token = security.issue_session_token(principal, 3600)
     assert rate_limit._public_credential_identity(token) == "tenant:credential"
     assert rate_limit._public_credential_identity(token + "tampered") is None
+
+
+def test_production_requires_shared_session_rate_limiting(monkeypatch):
+    monkeypatch.setenv("DRONEAI_ENV", "production")
+    monkeypatch.setenv("DRONEAI_IDENTITY_RATE_LIMIT_BACKEND", "local")
+
+    with pytest.raises(RuntimeError, match="database-backed identity"):
+        security.build_identity_rate_limiter(scope="session")
+
+    monkeypatch.setenv("DRONEAI_IDENTITY_RATE_LIMIT_BACKEND", "auto")
+    limiter = security.build_identity_rate_limiter(scope="session")
+
+    assert isinstance(limiter, security.DatabaseTokenBucketRateLimiter)
+    assert limiter.scope == "identity:session"
+    assert limiter.requests_per_minute == 600
+    assert limiter.burst == 120
+
+
+def test_signed_session_uses_session_bucket_on_tiles_and_credential_bucket_on_auth(monkeypatch):
+    monkeypatch.setenv("DRONEAI_SESSION_SECRET", "s" * 40)
+    now = lambda: 100.0
+    monkeypatch.setattr(
+        security,
+        "identity_peer_rate_limiter",
+        security.TokenBucketRateLimiter(requests_per_minute=1000, burst=100, clock=now),
+    )
+    monkeypatch.setattr(
+        security,
+        "identity_credential_rate_limiter",
+        security.TokenBucketRateLimiter(requests_per_minute=1, burst=1, clock=now),
+    )
+    monkeypatch.setattr(
+        security,
+        "identity_session_rate_limiter",
+        security.TokenBucketRateLimiter(requests_per_minute=12, burst=12, clock=now),
+    )
+    principal = security.Principal(
+        subject="member",
+        role="operator",
+        organization_id="tenant-a",
+        member_id="member",
+        credential_id="credential",
+        auth_version=1,
+        authentication_method="database",
+    )
+    token = security.issue_session_token(principal, 3600)
+    application = FastAPI()
+    application.add_middleware(rate_limit.IdentityRateLimitMiddleware)
+
+    @application.get("/maps/{mission}/tiles/{layer}/{z}/{x}/{y}.png")
+    def tile():
+        return {"status": "ok"}
+
+    @application.get("/auth/credentials")
+    def credentials():
+        return []
+
+    client = TestClient(application, cookies={security.SESSION_COOKIE_NAME: token})
+
+    tile_statuses = [
+        client.get(f"/maps/mission-1/tiles/ortho/1/2/{i}.png").status_code
+        for i in range(12)
+    ]
+    assert tile_statuses == [200] * 12
+
+    limited_tile = client.get("/maps/mission-1/tiles/ortho/1/2/12.png")
+    assert limited_tile.status_code == 429
+    assert limited_tile.headers["X-RateLimit-Scope"] == "identity"
+    assert limited_tile.headers["X-RateLimit-Limit"] == "12"
+
+    assert client.get("/auth/credentials").status_code == 200
+    limited_auth = client.get("/auth/credentials")
+    assert limited_auth.status_code == 429
+    assert limited_auth.headers["X-RateLimit-Scope"] == "identity"
+    assert limited_auth.headers["X-RateLimit-Limit"] == "1"

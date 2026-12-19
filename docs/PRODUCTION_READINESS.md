@@ -76,7 +76,9 @@ session-level advisory leadership lock; only that replica starts outbox,
 upload-recovery and stage-orchestration loops. Followers poll without executing
 control work and take over after the leader connection or pod disappears.
 Every leadership health check executes through the held connection, and loss
-stops all local loops before the replica competes again. Development keeps the
+stops all local loops before the replica competes again. Because leadership uses
+a session-level advisory lock, control workers require a direct PostgreSQL
+connection rather than PgBouncer transaction pooling. Development keeps the
 single-worker mode available for SQLite and lightweight Compose use.
 The elected worker also owns policy-driven mission retention; object deletion
 failure is durable and retried rather than being reported as a successful
@@ -183,7 +185,10 @@ clients use the `droneai_api_key` secure cookie; query-string tokens are
 accepted only in development. The handshake rejects an absent/untrusted
 `Origin`, consumes peer and public-credential rate-limit buckets before any
 identity lookup, and enforces bounded connection counts per API pod, peer,
-credential and organization. Durable identity state is revalidated every 45
+credential and organization. Verified browser session cookies use the dedicated
+`identity:session` quota on non-identity routes while `/auth`, `/platform`, raw
+credentials, and WebSocket handshakes enforce the stricter `identity:credential`
+quota. Durable identity state is revalidated every 45
 seconds by default; revocation, suspension, role/auth-version changes and
 organization suspension close the connection. Idle and oversized clients are
 closed, and status replay uses a bounded per-audience history.

@@ -10,6 +10,10 @@
   value: {{ .Values.dashboardApi.auth.credentialRateLimitPerMinute | quote }}
 - name: DRONEAI_IDENTITY_CREDENTIAL_RATE_LIMIT_BURST
   value: {{ .Values.dashboardApi.auth.credentialRateLimitBurst | quote }}
+- name: DRONEAI_IDENTITY_SESSION_RATE_LIMIT_PER_MINUTE
+  value: {{ .Values.dashboardApi.auth.sessionRateLimitPerMinute | quote }}
+- name: DRONEAI_IDENTITY_SESSION_RATE_LIMIT_BURST
+  value: {{ .Values.dashboardApi.auth.sessionRateLimitBurst | quote }}
 - name: DRONEAI_IDENTITY_RATE_LIMIT_MAX_CLIENTS
   value: {{ .Values.dashboardApi.auth.rateLimitMaxClients | quote }}
 - name: DRONEAI_TILE_RATE_LIMIT_PER_MINUTE

@@ -12,7 +12,7 @@ spec:
   storageClassName: {{ . | quote }}
   {{- end }}
   accessModes:
-    - ReadWriteOnce
+    {{- toYaml .Values.colmapWorker.workVolume.persistentClaim.accessModes | nindent 4 }}
   resources:
     requests:
       storage: {{ .Values.colmapWorker.workVolume.persistentClaim.size }}
