@@ -8,7 +8,7 @@ httpx2
 jsonschema
 mypy
 numpy
-pip==26.3
+pip==26.3.1
 pip-audit
 pip-tools
 pyflakes
@@ -20,6 +20,6 @@ shellcheck-py
 zstandard
 
 # Security floors for the October 2026 dependency advisories.
-filelock>=4.2.1,<5
+filelock>=4.7.0,<5
 setuptools>=84.1.0
 msgpack>=1.2.3,<2
