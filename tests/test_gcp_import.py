@@ -177,10 +177,17 @@ def test_applies_trimble_and_custom_column_profiles():
     assert custom.points[0].altitude_m == pytest.approx(212)
 
 
-def test_rejects_xml_entity_declarations():
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b'<!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><foo>&xxe;</foo>',
+        b'<!ATTLIST foo bar CDATA "baz"><foo/>',
+    ],
+)
+def test_rejects_xml_entity_declarations(payload):
     with pytest.raises(ValueError, match="entity declarations"):
         import_gcp_bytes(
-            b'<!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><foo>&xxe;</foo>',
+            payload,
             "markers.xml",
             source_crs="EPSG:4326",
         )

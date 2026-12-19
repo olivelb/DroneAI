@@ -271,7 +271,7 @@ def _parse_odm(
 
 
 def _safe_xml_root(text: str) -> ElementTree.Element:
-    if re.search(r"<!\s*(?:DOCTYPE|ENTITY)", text, flags=re.IGNORECASE):
+    if re.search(r"<!\s*(?:DOCTYPE|ENTITY|ATTLIST)", text, flags=re.IGNORECASE):
         raise ValueError("XML document type and entity declarations are not allowed")
     try:
         return ElementTree.fromstring(text)

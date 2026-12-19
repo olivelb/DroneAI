@@ -2,7 +2,9 @@
 #include "math.hpp"
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <nlohmann/json.hpp>
@@ -95,10 +97,19 @@ private:
     std::shared_ptr<std::vector<uint8_t>> bytes;
     uint64_t used{};
   };
+  struct InFlight {
+    bool done{};
+    std::shared_ptr<std::vector<uint8_t>> bytes;
+    std::exception_ptr error;
+    std::condition_variable cv;
+  };
   mutable std::mutex cacheMutex;
   std::unordered_map<size_t, Cached> cache;
+  std::unordered_map<size_t, std::shared_ptr<InFlight>> inFlight;
   size_t cachedBytes{};
   uint64_t clock{};
+  std::shared_ptr<std::vector<uint8_t>> cachedRead(
+      size_t key, const std::function<std::shared_ptr<std::vector<uint8_t>>()> &loader);
   std::shared_ptr<std::vector<uint8_t>> readPack(size_t index);
   std::shared_ptr<std::vector<uint8_t>> readStream(size_t index, bool sh);
   struct CachedPage {

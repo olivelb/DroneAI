@@ -30,11 +30,16 @@ export class GsTileRangeError extends Error {
 const MAXIMUM_RANGE_RETRIES = 2;
 const MAXIMUM_RETRY_DELAY_MS = 2_000;
 
-class GsTileHttpError extends GsTileRangeError {
+export class GsTileHttpError extends GsTileRangeError {
   constructor(readonly status: number, readonly retryAfter: string | null) {
     super(`GSTile range request returned HTTP ${status}`);
   }
 }
+
+export const isGsTileAuthStatusError = (
+  error: unknown,
+): error is GsTileHttpError =>
+  error instanceof GsTileHttpError && (error.status === 401 || error.status === 403);
 
 const retryDelay = (error: unknown, retry: number): number | null => {
   if (retry >= MAXIMUM_RANGE_RETRIES) return null;
@@ -601,6 +606,7 @@ export class GsTileRangeScheduler {
       } catch (error) {
         if (
           signal.aborted ||
+          isGsTileAuthStatusError(error) ||
           (transport?.encoding !== "zstd" &&
             transport?.encoding !== "zstd-http") ||
           !transport.fallbackUrl

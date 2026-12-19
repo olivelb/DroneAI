@@ -14,6 +14,7 @@ import {
   gstileVerticalFovDegrees,
 } from "../lib/gstile/playcanvas-backend";
 import { decodeGsTileViewerDescriptor } from "../lib/gstile/descriptor";
+import { GsTilePackUrlSource } from "../lib/gstile/pack-url-source";
 import { createGsTilePersistentCache, gsTileCacheIdentity } from "../lib/gstile/persistent-range-cache";
 import {
   DEFAULT_GSTILE_MEMORY_CACHE_BYTES,
@@ -197,18 +198,41 @@ export default function GaussianTileViewer({
         const sourceUrl = descriptorUrl ?? manifestUrl!;
         setError(null);
         setStatus("Chargement du manifeste…");
-        const response = await fetch(sourceUrl, {
-          signal: controller.signal,
-          credentials: descriptorUrl ? apiCredentials() : "same-origin",
-        });
-        if (!response.ok) {
-          throw new Error(`Manifeste GSTile indisponible (HTTP ${response.status})`);
-        }
-        const payload: unknown = await response.json();
+        const fetchDescriptor = async (signal: AbortSignal) => {
+          const response = await fetch(sourceUrl, {
+            signal,
+            credentials: apiCredentials(),
+          });
+          if (!response.ok) {
+            throw new Error(
+              `Manifeste GSTile indisponible (HTTP ${response.status})`,
+            );
+          }
+          return decodeGsTileViewerDescriptor(await response.json());
+        };
         const descriptor = descriptorUrl
-          ? decodeGsTileViewerDescriptor(payload)
+          ? await fetchDescriptor(controller.signal)
           : null;
-        const manifest = descriptor?.manifest ?? decodeGsTileManifest(payload);
+        let manifest = descriptor?.manifest;
+        if (!manifest) {
+          const response = await fetch(sourceUrl, {
+            signal: controller.signal,
+            credentials: "same-origin",
+          });
+          if (!response.ok) {
+            throw new Error(
+              `Manifeste GSTile indisponible (HTTP ${response.status})`,
+            );
+          }
+          manifest = decodeGsTileManifest(await response.json());
+        }
+        const packUrlSource = descriptor
+          ? new GsTilePackUrlSource(
+              descriptor,
+              fetchDescriptor,
+              controller.signal,
+            )
+          : undefined;
         setStatus("Initialisation du moteur…");
         await backend.initialize(canvas);
         backend.setEdgeOpacity?.(edgeOpacityRef.current);
@@ -221,6 +245,7 @@ export default function GaussianTileViewer({
           controller.signal,
           descriptor?.packUrls,
           descriptor?.recommendedView,
+          packUrlSource,
         );
         if (controller.signal.aborted) return;
         // Present the completed cut immediately. requestAnimationFrame can be

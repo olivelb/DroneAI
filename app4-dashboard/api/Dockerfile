@@ -4,11 +4,12 @@ FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0
 # Expired metadata is allowed only for this dated archive; signatures stay required.
 WORKDIR /packages
 RUN printf '%s\n' \
-      'deb [check-valid-until=no signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://snapshot.debian.org/archive/debian/20260908T000000Z/ sid main' \
+      'deb [check-valid-until=no signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://snapshot.debian.org/archive/debian/20261219T000000Z/ sid main' \
       > /tmp/native.list \
     && apt-get -o Dir::Etc::sourcelist=/tmp/native.list -o Dir::Etc::sourceparts=- update \
     && apt-get -o Dir::Etc::sourcelist=/tmp/native.list -o Dir::Etc::sourceparts=- \
-      download libsqlite3-0=3.53.4-2 libacl1=2.4.0-1 tar=1.35+dfsg-5
+      download libsqlite3-0=3.55.0-1 libacl1=2.4.0-1 tar=1.35+dfsg-7 libexpat1=2.11.0-2 \
+    && sha256sum /packages/*.deb
 
 FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 

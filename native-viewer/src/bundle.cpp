@@ -2,10 +2,13 @@
 #include <windows.h>
 
 #include <bcrypt.h>
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <fstream>
 #include <future>
+#include <limits>
 #include <numeric>
 #include <queue>
 #include <set>
@@ -366,145 +369,201 @@ Selection Bundle::select(const Camera &cam, int width, int height, uint64_t budg
     }
     return out;
   };
-  // Culling can make the exact cut cheaper than intermediate proxies: cost is
-  // not monotone. Never miss a fully detailed cut that already fits.
-  auto finest = buildCut(0);
-  if (finest.count <= budget) {
-    std::sort(finest.nodes.begin(), finest.nodes.end());
-    return finest;
-  }
-  const bool limited = buildCut(threshold).count > budget;
+  // Culling can make cost non-monotone across intermediate thresholds. Sweep
+  // exact threshold intervals so we never miss a stricter feasible cut.
+  candidates.erase(
+      std::remove_if(candidates.begin(), candidates.end(),
+                     [](float e) { return !std::isfinite(e) || e < 0.f; }),
+      candidates.end());
+  candidates.push_back(0.f);
   std::sort(candidates.begin(), candidates.end());
   candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
-  size_t lower = 0, upper = candidates.size();
-  Selection best;
-  while (lower < upper) {
-    const size_t middle = lower + (upper - lower) / 2;
-    auto cut = buildCut(candidates[middle]);
-    if (cut.count <= budget) {
-      best = std::move(cut);
-      upper = middle;
+  auto indexOf = [&](float error) -> size_t {
+    return static_cast<size_t>(
+        std::lower_bound(candidates.begin(), candidates.end(), error) - candidates.begin());
+  };
+  std::vector<int64_t> deltas(candidates.size() + 1, 0);
+  auto addInterval = [&](float lowError, float highError, uint64_t weight) {
+    const size_t low = indexOf(lowError);
+    const size_t high = std::isinf(highError) ? candidates.size() : indexOf(highError);
+    if (low < high) {
+      deltas[low] += static_cast<int64_t>(weight);
+      deltas[high] -= static_cast<int64_t>(weight);
+    }
+  };
+  struct SweepFrame {
+    size_t node;
+    float enterError;
+  };
+  std::vector<SweepFrame> sweep{{root, std::numeric_limits<float>::infinity()}};
+  while (!sweep.empty()) {
+    const auto frame = sweep.back();
+    sweep.pop_back();
+    if (!visible[frame.node])
+      continue;
+    const auto &n = nodes[frame.node];
+    const bool hasVisibleChildren =
+        std::any_of(n.children.begin(), n.children.end(), [&](size_t c) { return visible[c]; });
+    if (!n.children.empty() && !hasVisibleChildren)
+      continue;
+    if (hasVisibleChildren && errors[frame.node] > 0.f) {
+      if (std::isfinite(errors[frame.node]) && errors[frame.node] < frame.enterError)
+        addInterval(errors[frame.node], frame.enterError, n.tile.count);
+      const float childEnter = std::min(frame.enterError, errors[frame.node]);
+      for (auto c : n.children)
+        sweep.push_back({c, childEnter});
     } else {
-      lower = middle + 1;
+      addInterval(0.f, frame.enterError, n.tile.count);
     }
   }
-  best.limited = limited;
+  int64_t running = 0;
+  bool found = false;
+  float effectiveError = 0.f;
+  for (size_t k = 0; k < candidates.size(); k++) {
+    running += deltas[k];
+    if (running <= 0 || static_cast<uint64_t>(running) <= budget) {
+      effectiveError = candidates[k];
+      found = true;
+      break;
+    }
+  }
+  require(found, "GSTile hierarchy cannot satisfy the resident splat budget");
+  Selection best = buildCut(effectiveError);
+  best.limited = effectiveError > threshold;
   std::sort(best.nodes.begin(), best.nodes.end());
   return best;
 }
-std::shared_ptr<std::vector<uint8_t>> Bundle::readPack(size_t index) {
+std::shared_ptr<std::vector<uint8_t>> Bundle::cachedRead(
+    size_t key, const std::function<std::shared_ptr<std::vector<uint8_t>>()> &loader) {
+  std::shared_ptr<InFlight> flight;
   {
-    std::lock_guard lock(cacheMutex);
-    auto it = cache.find(index);
-    if (it != cache.end()) {
-      it->second.used = ++clock;
-      return it->second.bytes;
-    }
-  }
-  const auto &p = packs[index];
-  auto data = std::make_shared<std::vector<uint8_t>>(static_cast<size_t>(p.bytes));
-  if (p.streamsOnly) {
-    const auto base = readStream(index, false), sh = readStream(index, true);
-    for (size_t k = 0; k < 32; k++)
-      (*data)[k] = uint8_t(std::stoul(p.q96Header.substr(k * 2, 2), nullptr, 16));
-    for (size_t k = 0; k < p.count; k++) {
-      auto dst = data->data() + 32 + k * 96;
-      std::memcpy(dst, base->data() + 32 + k * 36, 28);
-      std::memcpy(dst + 88, base->data() + 32 + k * 36 + 28, 8);
-      std::memcpy(dst + 28, sh->data() + 32 + k * 60, 60);
-    }
-  } else {
-    auto path = std::filesystem::weakly_canonical(safePath(directory, p.path));
-    auto canonicalRoot = std::filesystem::weakly_canonical(directory);
-    auto rootPart = canonicalRoot.begin(), pathPart = path.begin();
-    for (; rootPart != canonicalRoot.end(); ++rootPart, ++pathPart)
-      require(pathPart != path.end() && _wcsicmp(rootPart->c_str(), pathPart->c_str()) == 0,
-              "Pack symlink escapes bundle");
-    require(std::filesystem::file_size(path) == p.bytes,
-            "Pack size differs from manifest: " + p.path);
-    std::ifstream f(path, std::ios::binary);
-    require(bool(f.read(reinterpret_cast<char *>(data->data()), data->size())),
-            "Cannot read pack: " + p.path);
-    fileReadBytes += data->size();
-  }
-  const auto *b = data->data();
-  require(std::memcmp(b, "GSTILE1\0", 8) == 0 && u16(b + 8) == 1 && u16(b + 10) == 32 &&
-              u16(b + 12) == 96 && u16(b + 14) == 0,
-          "Unsupported GSTile pack header: " + p.path);
-  require(u32(b + 16) == p.count, "Pack record count mismatch: " + p.path);
-  require(crc32(b + 32, data->size() - 32) == u32(b + 28), "Pack CRC32 mismatch: " + p.path);
-  require(sha256(b, data->size()) == p.sha, "Pack SHA256 mismatch: " + p.path);
-  // Check quaternion payload before any GPU allocation.
-  for (size_t offset = 32; offset < data->size(); offset += 96) {
-    int64_t norm = 0;
-    for (int k = 0; k < 4; k++) {
-      int16_t v = static_cast<int16_t>(u16(b + offset + 12 + 2 * k));
-      norm += int64_t(v) * v;
-    }
-    require(norm > 0, "Invalid zero quaternion in " + p.path);
-  }
-  {
-    std::lock_guard lock(cacheMutex);
-    constexpr size_t limit = 768ull * 1024 * 1024;
-    while (cachedBytes + data->size() > limit && !cache.empty()) {
-      auto oldest = std::min_element(cache.begin(), cache.end(), [](auto &a, auto &b) {
-        return a.second.used < b.second.used;
-      });
-      cachedBytes -= oldest->second.bytes->size();
-      cache.erase(oldest);
-    }
-    if (data->size() <= limit) {
-      cache[index] = {data, ++clock};
-      cachedBytes += data->size();
-    }
-  }
-  return data;
-}
-std::shared_ptr<std::vector<uint8_t>> Bundle::readStream(size_t index, bool sh) {
-  const size_t key = packs.size() + 2 * index + size_t(sh);
-  {
-    std::lock_guard lock(cacheMutex);
+    std::unique_lock lock(cacheMutex);
     if (auto it = cache.find(key); it != cache.end()) {
       it->second.used = ++clock;
       return it->second.bytes;
     }
+    if (auto it = inFlight.find(key); it != inFlight.end()) {
+      auto pending = it->second;
+      pending->cv.wait(lock, [&] { return pending->done; });
+      if (pending->error)
+        std::rethrow_exception(pending->error);
+      if (auto cached = cache.find(key); cached != cache.end())
+        cached->second.used = ++clock;
+      return pending->bytes;
+    }
+    flight = std::make_shared<InFlight>();
+    inFlight.emplace(key, flight);
   }
-  const auto &pack = packs.at(index);
-  const auto &s = sh ? pack.sh : pack.base;
-  auto path = std::filesystem::weakly_canonical(safePath(directory, s.path));
-  auto rootPath = std::filesystem::weakly_canonical(directory);
-  auto p = path.begin();
-  for (auto part = rootPath.begin(); part != rootPath.end(); ++part, ++p)
-    require(p != path.end() && _wcsicmp(part->c_str(), p->c_str()) == 0,
-            "Stream path escapes bundle");
-  require(std::filesystem::file_size(path) == s.bytes, "Attribute stream size mismatch");
-  auto bytes = std::make_shared<std::vector<uint8_t>>(size_t(s.bytes));
-  std::ifstream file(path, std::ios::binary);
-  require(bool(file.read(reinterpret_cast<char *>(bytes->data()), bytes->size())),
-          "Cannot read attribute stream");
-  fileReadBytes += bytes->size();
-  const auto *b = bytes->data();
-  require(std::memcmp(b, "GSATTR1\0", 8) == 0 && u16(b + 8) == 1 && u16(b + 10) == 32 &&
-              u16(b + 12) == (sh ? 60 : 36) && u16(b + 14) == (sh ? 2 : 1) &&
-              u32(b + 16) == pack.count && u32(b + 20) == 0 && u32(b + 24) == 0 &&
-              crc32(b + 32, bytes->size() - 32) == u32(b + 28) && sha256(b, bytes->size()) == s.sha,
-          "Attribute stream integrity mismatch");
+  std::shared_ptr<std::vector<uint8_t>> data;
+  std::exception_ptr failure;
+  try {
+    data = loader();
+  } catch (...) {
+    failure = std::current_exception();
+  }
   {
     std::lock_guard lock(cacheMutex);
-    constexpr size_t limit = 768ull * 1024 * 1024;
-    while (cachedBytes + bytes->size() > limit && !cache.empty()) {
-      auto oldest = std::min_element(cache.begin(), cache.end(), [](auto &a, auto &b) {
-        return a.second.used < b.second.used;
-      });
-      cachedBytes -= oldest->second.bytes->size();
-      cache.erase(oldest);
+    if (!failure && data) {
+      constexpr size_t limit = 768ull * 1024 * 1024;
+      if (auto existing = cache.find(key); existing != cache.end()) {
+        cachedBytes -= existing->second.bytes->size();
+        cache.erase(existing);
+      }
+      while (cachedBytes + data->size() > limit && !cache.empty()) {
+        auto oldest = std::min_element(cache.begin(), cache.end(), [](auto &a, auto &b) {
+          return a.second.used < b.second.used;
+        });
+        cachedBytes -= oldest->second.bytes->size();
+        cache.erase(oldest);
+      }
+      if (data->size() <= limit) {
+        cache[key] = {data, ++clock};
+        cachedBytes += data->size();
+      }
+      flight->bytes = data;
+    } else {
+      flight->error = failure;
     }
-    if (bytes->size() <= limit) {
-      cache[key] = {bytes, ++clock};
-      cachedBytes += bytes->size();
-    }
+    flight->done = true;
+    inFlight.erase(key);
   }
-  return bytes;
+  flight->cv.notify_all();
+  if (failure)
+    std::rethrow_exception(failure);
+  return data;
+}
+std::shared_ptr<std::vector<uint8_t>> Bundle::readPack(size_t index) {
+  return cachedRead(index, [&] {
+    const auto &p = packs[index];
+    auto data = std::make_shared<std::vector<uint8_t>>(static_cast<size_t>(p.bytes));
+    if (p.streamsOnly) {
+      const auto base = readStream(index, false), sh = readStream(index, true);
+      for (size_t k = 0; k < 32; k++)
+        (*data)[k] = uint8_t(std::stoul(p.q96Header.substr(k * 2, 2), nullptr, 16));
+      for (size_t k = 0; k < p.count; k++) {
+        auto dst = data->data() + 32 + k * 96;
+        std::memcpy(dst, base->data() + 32 + k * 36, 28);
+        std::memcpy(dst + 88, base->data() + 32 + k * 36 + 28, 8);
+        std::memcpy(dst + 28, sh->data() + 32 + k * 60, 60);
+      }
+    } else {
+      auto path = std::filesystem::weakly_canonical(safePath(directory, p.path));
+      auto canonicalRoot = std::filesystem::weakly_canonical(directory);
+      auto rootPart = canonicalRoot.begin(), pathPart = path.begin();
+      for (; rootPart != canonicalRoot.end(); ++rootPart, ++pathPart)
+        require(pathPart != path.end() && _wcsicmp(rootPart->c_str(), pathPart->c_str()) == 0,
+                "Pack symlink escapes bundle");
+      require(std::filesystem::file_size(path) == p.bytes,
+              "Pack size differs from manifest: " + p.path);
+      std::ifstream f(path, std::ios::binary);
+      require(bool(f.read(reinterpret_cast<char *>(data->data()), data->size())),
+              "Cannot read pack: " + p.path);
+      fileReadBytes += data->size();
+    }
+    const auto *b = data->data();
+    require(std::memcmp(b, "GSTILE1\0", 8) == 0 && u16(b + 8) == 1 && u16(b + 10) == 32 &&
+                u16(b + 12) == 96 && u16(b + 14) == 0,
+            "Unsupported GSTile pack header: " + p.path);
+    require(u32(b + 16) == p.count, "Pack record count mismatch: " + p.path);
+    require(crc32(b + 32, data->size() - 32) == u32(b + 28), "Pack CRC32 mismatch: " + p.path);
+    require(sha256(b, data->size()) == p.sha, "Pack SHA256 mismatch: " + p.path);
+    // Check quaternion payload before any GPU allocation.
+    for (size_t offset = 32; offset < data->size(); offset += 96) {
+      int64_t norm = 0;
+      for (int k = 0; k < 4; k++) {
+        int16_t v = static_cast<int16_t>(u16(b + offset + 12 + 2 * k));
+        norm += int64_t(v) * v;
+      }
+      require(norm > 0, "Invalid zero quaternion in " + p.path);
+    }
+    return data;
+  });
+}
+std::shared_ptr<std::vector<uint8_t>> Bundle::readStream(size_t index, bool sh) {
+  const size_t key = packs.size() + 2 * index + size_t(sh);
+  return cachedRead(key, [&] {
+    const auto &pack = packs.at(index);
+    const auto &s = sh ? pack.sh : pack.base;
+    auto path = std::filesystem::weakly_canonical(safePath(directory, s.path));
+    auto rootPath = std::filesystem::weakly_canonical(directory);
+    auto p = path.begin();
+    for (auto part = rootPath.begin(); part != rootPath.end(); ++part, ++p)
+      require(p != path.end() && _wcsicmp(part->c_str(), p->c_str()) == 0,
+              "Stream path escapes bundle");
+    require(std::filesystem::file_size(path) == s.bytes, "Attribute stream size mismatch");
+    auto bytes = std::make_shared<std::vector<uint8_t>>(size_t(s.bytes));
+    std::ifstream file(path, std::ios::binary);
+    require(bool(file.read(reinterpret_cast<char *>(bytes->data()), bytes->size())),
+            "Cannot read attribute stream");
+    fileReadBytes += bytes->size();
+    const auto *b = bytes->data();
+    require(std::memcmp(b, "GSATTR1\0", 8) == 0 && u16(b + 8) == 1 && u16(b + 10) == 32 &&
+                u16(b + 12) == (sh ? 60 : 36) && u16(b + 14) == (sh ? 2 : 1) &&
+                u32(b + 16) == pack.count && u32(b + 20) == 0 && u32(b + 24) == 0 &&
+                crc32(b + 32, bytes->size() - 32) == u32(b + 28) && sha256(b, bytes->size()) == s.sha,
+            "Attribute stream integrity mismatch");
+    return bytes;
+  });
 }
 std::shared_ptr<Scene> Bundle::loadTiles(const Selection &selection,
                                          const std::vector<size_t> &fullSh, uint64_t budget,

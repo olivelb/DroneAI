@@ -148,3 +148,45 @@ either source revision requires the real PostgreSQL/Kafka/S3 and HTTP integratio
 suite. These are test dependencies, not production image qualification.
 See [the test image definition](../tests/integration/minio/Dockerfile) and
 [upstream source-only distribution](https://github.com/minio/minio#source-only-distribution).
+
+## Native library refresh & dispositions (2026-12-19)
+
+The `native-packages` build stage now pulls signed amd64 packages from the
+[Debian snapshot of 2026-12-19](https://snapshot.debian.org/archive/debian/20261219T000000Z/):
+
+- `libacl1=2.4.0-1` — SHA256 `e9da0e00387e31c1709b70497f1eda91389c962c3940e6d233d4c57f5ea6f635`
+- `libexpat1=2.11.0-2` — SHA256 `38a953472710e64f578ae2ed11ad62dba82544ac702e758113f858ec4028fe74`
+- `libsqlite3-0=3.55.0-1` — SHA256 `ffc824ffcf0031d997987da0fcca9991bf0e58b650e96f7f1625bef18d1ebfb0`
+- `tar=1.35+dfsg-7` — SHA256 `e4aae649b837198cf8bbe1e1e9c457882ccf18e4ba1b440021d916fe425619b7`
+
+`scripts/ci/verify_api_runtime.py` enforces those exact versions, checks
+`libexpat.so.1` runtime version and XML roundtrip, verifies Rasterio's bundled
+SQLite disables FTS5 (`fts5: false`), checks `libpcre2-8-0` (`10.46-1~deb13u3`
+in the rebuilt image), and additionally asserts that `dpkg-dev`, `dpkg-source`,
+and the `sqlite3` CLI are absent as UID 10001 on a read-only root filesystem.
+
+Pinned Trivy `0.73.0` scan results on the rebuilt `drone-dashboard-api` image:
+
+- **0 fixable HIGH/CRITICAL** (`--ignore-unfixed --exit-code 1` exits 0).
+- **0 Python package findings**.
+- **22 raw unfixed HIGH, 0 CRITICAL** (trixie advisories):
+  - **9 fixed in installed sid packages**: `CVE-2026-54369` (`libacl1`),
+    `CVE-2026-119373`, `CVE-2026-119374`, `CVE-2026-119379`, `CVE-2026-119586`
+    (`libsqlite3-0`), `CVE-2026-113351`, `CVE-2026-115506`, `CVE-2026-117610`,
+    `CVE-2026-118370` (`libexpat1`).
+  - **10 absent components verified at runtime**: `CVE-2025-69720`
+    (`libncursesw6`, `libtinfo6`, `ncurses-base` — `infocmp` absent),
+    `CVE-2026-16742` (`libsystemd0`, `libudev1` — `systemd-homed` absent),
+    `CVE-2026-76642`, `CVE-2026-78408`, `CVE-2026-78409`, `CVE-2026-78410`
+    (`libuuid1` — `mount`/`libmount`/`nsenter` absent), `CVE-2026-91094`
+    (`dpkg` — `dpkg-dev`/`dpkg-source` absent).
+  - **3 upstream-open residuals (30-day review window)**: `CVE-2026-154739` and
+    `CVE-2026-154740` (`libsqlite3-0` FTS5 — PostgreSQL is primary DB, no
+    untrusted SQLite/FTS5 input, `sqlite3` CLI absent, Rasterio SQLite built
+    without FTS5); `CVE-2026-137992` (`libexpat1` `defineAttribute()` —
+    `shared/gcp_import.py` and `shared/dji_metadata.py` reject `DOCTYPE`,
+    `ENTITY`, and `ATTLIST` declarations before `ElementTree.fromstring`).
+
+The 22 exact entries in [the registry](unfixed-cve-waivers.json) replace the
+expired 2026-10-08 entries (removing obsolete `CVE-2026-11822` and
+`CVE-2026-11824`) and expire **2027-01-19**.

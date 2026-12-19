@@ -180,6 +180,44 @@ int main() {
       balanced = lod.select(inside, 1000, 1000, 2, 1);
       expect(balanced.nodes == std::vector<size_t>({1, 2}),
              "Visible Gaussian support remains even when its centers are offscreen");
+      // Adversarial 9-node non-monotone tree: finest visible=91, {a0, b0}=21,
+      // {a, b0}=101, {a, b}=121, {r}=20. Under budget 60, binary search jumps to
+      // {r}, while exact threshold sweep selects {a0, b0}.
+      Bundle nonMono(dir);
+      nonMono.nodes.resize(9);
+      const Bounds unionBox{{-1, -1, -1}, {51, 1, 1}};
+      const Bounds visBox{{-1, -1, -1}, {1, 1, 1}};
+      const Bounds offBox{{50, -1, -1}, {51, 1, 1}};
+      for (auto &n : nonMono.nodes)
+        n = {};
+      nonMono.nodes[0].renderBounds = unionBox; nonMono.nodes[0].tile.count = 20; nonMono.nodes[0].error = 4.f; nonMono.nodes[0].children = {1, 2};
+      nonMono.nodes[1].renderBounds = unionBox; nonMono.nodes[1].tile.count = 81; nonMono.nodes[1].error = 2.f; nonMono.nodes[1].children = {3, 4};
+      nonMono.nodes[2].renderBounds = unionBox; nonMono.nodes[2].tile.count = 40; nonMono.nodes[2].error = 3.f; nonMono.nodes[2].children = {5, 6};
+      nonMono.nodes[3].renderBounds = visBox;   nonMono.nodes[3].tile.count = 1;
+      nonMono.nodes[4].renderBounds = offBox;   nonMono.nodes[4].tile.count = 100;
+      nonMono.nodes[5].renderBounds = visBox;   nonMono.nodes[5].tile.count = 20; nonMono.nodes[5].error = 1.f; nonMono.nodes[5].children = {7, 8};
+      nonMono.nodes[6].renderBounds = offBox;   nonMono.nodes[6].tile.count = 100;
+      nonMono.nodes[7].renderBounds = visBox;   nonMono.nodes[7].tile.count = 45;
+      nonMono.nodes[8].renderBounds = visBox;   nonMono.nodes[8].tile.count = 45;
+      Camera sweepCam;
+      sweepCam.eye = {0, -10, 0};
+      sweepCam.pivot = {0, 0, 0};
+      auto nonMonoCut = nonMono.select(sweepCam, 1920, 1080, 60, 50.f);
+      expect(nonMonoCut.nodes == std::vector<size_t>({3, 5}) && nonMonoCut.count == 21 && nonMonoCut.limited,
+             "Exact threshold sweep selects stricter feasible cut on non-monotone costs");
+      for (uint64_t cap : {20ull, 21ull, 60ull, 91ull, 101ull, 121ull}) {
+        auto actual = nonMono.select(sweepCam, 1920, 1080, cap, 50.f);
+        expect(actual.count <= cap, "Non-monotone sweep never exceeds budget");
+        if (cap >= 91)
+          expect(actual.nodes == std::vector<size_t>({3, 7, 8}) && !actual.limited,
+                 "Full visible detail selected when affordable");
+        else if (cap >= 21)
+          expect(actual.nodes == std::vector<size_t>({3, 5}),
+                 "Intermediate feasible cut selected across non-monotone budgets");
+        else
+          expect(actual.nodes == std::vector<size_t>({0}) && actual.limited,
+                 "Root fallback only when no stricter cut fits");
+      }
     }
     std::atomic_bool cancel{};
     auto scene = bundle.load(cut, cancel);
@@ -373,6 +411,114 @@ int main() {
     expect(length(nav.eye - eye) < 1e-5, "Look preserves eye position");
     nav.dolly(-.5f);
     expect(nav.distance() < before, "Zoom approaches pivot");
+    {
+      // DAI-10: concurrent misses on a single pack and split streams must load
+      // each object once, keep exact cacheBytes accounting, and propagate errors.
+      constexpr size_t leafCount = 8;
+      constexpr size_t packRecords = leafCount + 1;
+      std::vector<uint8_t> multi(32 + 96 * packRecords);
+      std::memcpy(multi.data(), "GSTILE1\0", 8);
+      auto m16 = [&](size_t offset, uint16_t v) { std::memcpy(multi.data() + offset, &v, 2); };
+      auto m32 = [&](size_t offset, uint32_t v) { std::memcpy(multi.data() + offset, &v, 4); };
+      m16(8, 1); m16(10, 32); m16(12, 96); m32(16, uint32_t(packRecords));
+      for (size_t i = 0; i < packRecords; i++)
+        m16(32 + 96 * i + 12, 32767);
+      m32(28, crc32(multi.data() + 32, multi.size() - 32));
+      const auto multiPath = dir / "packs" / "multi.gst";
+      {
+        std::ofstream f(multiPath, std::ios::binary);
+        f.write(reinterpret_cast<char *>(multi.data()), multi.size());
+      }
+      const auto multiHash = sha256(multi.data(), multi.size());
+      auto multiTile = [&](size_t i) {
+        return Json{{"pack", "m"}, {"byteOffset", 32 + 96 * i}, {"byteLength", 96},
+                    {"recordCount", 1}, {"sha256", multiHash}, {"quantization", makeQuant()}};
+      };
+      Json multiChildren = Json::array();
+      Json multiNodes = Json::array();
+      multiNodes.push_back({{"id", "r"}, {"bounds", bounds}, {"renderBounds", bounds},
+                            {"geometricError", 1}, {"gaussianCount", leafCount},
+                            {"children", Json::array()}, {"lodTile", multiTile(0)}});
+      Selection allLeaves;
+      allLeaves.count = leafCount;
+      for (size_t i = 0; i < leafCount; i++) {
+        const std::string cid = "l" + std::to_string(i);
+        multiChildren.push_back(cid);
+        multiNodes.push_back({{"id", cid}, {"bounds", bounds}, {"renderBounds", bounds},
+                              {"geometricError", 0}, {"gaussianCount", 1}, {"tile", multiTile(i + 1)}});
+        allLeaves.nodes.push_back(i + 1);
+      }
+      multiNodes[0]["children"] = multiChildren;
+      Json multiManifest = {{"schema", "droneai-gstile"},
+                            {"version", 1},
+                            {"profile", "dronegs-sh3-opacity-sh3-q96-adaptive-lod-v4"},
+                            {"bundleId", "sha256:" + std::string(64, 'a')},
+                            {"source", {{"gaussianCount", leafCount}, {"sha256", std::string(64, 'b')}}},
+                            {"root", "r"},
+                            {"nodes", multiNodes},
+                            {"packs",
+                             {{{"id", "m"}, {"path", "packs/multi.gst"}, {"sha256", multiHash},
+                               {"byteLength", multi.size()}, {"recordCount", packRecords},
+                               {"byteOffset", 32}}}}};
+      save(dir / "manifest.json", multiManifest);
+      for (int round = 0; round < 5; round++) {
+        Bundle concurrent(dir);
+        auto loaded = concurrent.loadTiles(allLeaves, allLeaves.nodes, leafCount, cancel);
+        expect(loaded && loaded->pages.size() == leafCount, "Concurrent pack load completes");
+        expect(concurrent.fileReadBytes == multi.size(),
+               "Single-flight reads shared pack once across workers");
+        expect(concurrent.cacheBytes() == multi.size(),
+               "Single-flight cacheBytes avoids double counting");
+      }
+      // Split streams single-flight check.
+      size_t streamTotal = 0;
+      multiManifest["packs"][0]["streams"] = {{"version", 1}};
+      for (auto [kind, stride, flag] : {std::tuple{"base", 36u, 1u}, std::tuple{"sh", 60u, 2u}}) {
+        std::vector<uint8_t> stream(32 + packRecords * stride);
+        std::memcpy(stream.data(), "GSATTR1\0", 8);
+        auto s16 = [&](size_t p, uint16_t v) { std::memcpy(stream.data() + p, &v, 2); };
+        auto s32 = [&](size_t p, uint32_t v) { std::memcpy(stream.data() + p, &v, 4); };
+        s16(8, 1); s16(10, 32); s16(12, uint16_t(stride)); s16(14, uint16_t(flag));
+        s32(16, uint32_t(packRecords));
+        if (flag == 1)
+          for (size_t i = 0; i < packRecords; i++)
+            s16(32 + i * 36 + 12, 32767);
+        s32(28, crc32(stream.data() + 32, stream.size() - 32));
+        const std::string spath = std::string("packs/multi.gst.") + kind;
+        {
+          std::ofstream file(dir / spath, std::ios::binary);
+          file.write(reinterpret_cast<char *>(stream.data()), stream.size());
+        }
+        streamTotal += stream.size();
+        multiManifest["packs"][0]["streams"][kind] = {
+            {"path", spath}, {"byteLength", stream.size()},
+            {"sha256", sha256(stream.data(), stream.size())}};
+      }
+      save(dir / "manifest.json", multiManifest);
+      for (int round = 0; round < 5; round++) {
+        Bundle concurrentSplit(dir);
+        auto loaded = concurrentSplit.loadTiles(allLeaves, allLeaves.nodes, leafCount, cancel);
+        expect(loaded && loaded->pages.size() == leafCount, "Concurrent stream load completes");
+        expect(concurrentSplit.fileReadBytes == streamTotal,
+               "Single-flight reads split streams once across workers");
+        expect(concurrentSplit.cacheBytes() == streamTotal,
+               "Single-flight split cacheBytes avoids double counting");
+      }
+      // Corrupted pack error must propagate cleanly to all waiting workers without deadlock.
+      auto badMulti = multi;
+      badMulti[60] ^= 1;
+      {
+        std::ofstream f(multiPath, std::ios::binary);
+        f.write(reinterpret_cast<char *>(badMulti.data()), badMulti.size());
+      }
+      multiManifest["packs"][0].erase("streams");
+      save(dir / "manifest.json", multiManifest);
+      rejects([&] {
+        Bundle broken(dir);
+        broken.loadTiles(allLeaves, allLeaves.nodes, leafCount, cancel);
+      });
+      save(dir / "manifest.json", j);
+    }
     std::cout << "PASS: hashes, aggregate decoding, budget/LOD, cancellation, malformed manifests, "
                  "corruption, traversal, camera.\nFixtures: "
               << dir << "\n";
