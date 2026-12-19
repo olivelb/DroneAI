@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import UTC, datetime
-from typing import Any, Iterable, TypedDict, cast
+from typing import Any, TypedDict, cast
 
 from shared.stage_contracts import NON_BLOCKING_STAGES, STAGE_ORDER
 

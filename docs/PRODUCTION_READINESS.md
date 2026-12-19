@@ -1,6 +1,6 @@
 # DroneAI production readiness
 
-Last structurally verified: 2026-08-28
+Last structurally verified: 2026-12-19 (PR #403 / PR #404 static, CPU, frontend, Helm, API runtime & CVE dispositions)
 
 
 This date records repository-level control-plane, migration, security and

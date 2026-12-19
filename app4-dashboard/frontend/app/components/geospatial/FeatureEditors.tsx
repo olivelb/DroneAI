@@ -22,6 +22,29 @@ interface DraftFeatureEditorProps {
   onSave: () => void;
 }
 
+function EditorPanel({
+  title,
+  onClose,
+  children,
+}: {
+  title: string;
+  onClose: () => void;
+  children: React.ReactNode;
+}) {
+  const { t } = useI18n();
+  return (
+    <div className="absolute bottom-4 right-4 z-[500] w-[min(360px,calc(100%-32px))] rounded-2xl bg-white p-4 shadow-2xl">
+      <div className="flex items-center justify-between">
+        <h3 className="text-sm font-bold text-[#27342f]">{title}</h3>
+        <button type="button" onClick={onClose} aria-label={t("common.close")}>
+          <X size={15} />
+        </button>
+      </div>
+      <div className="mt-3 space-y-2">{children}</div>
+    </div>
+  );
+}
+
 export function DraftFeatureEditor({
   geometry,
   measurement,
@@ -39,18 +62,14 @@ export function DraftFeatureEditor({
 }: DraftFeatureEditorProps) {
   const { t } = useI18n();
   return (
-    <div className="absolute bottom-4 right-4 z-[500] w-[min(360px,calc(100%-32px))] rounded-2xl bg-white p-4 shadow-2xl">
-      <div className="flex items-center justify-between">
-        <h3 className="text-sm font-bold text-[#27342f]">
-          {measurement
-            ? t("editor.measurement", { measurement })
-            : t("editor.newAnnotation")}
-        </h3>
-        <button type="button" onClick={onClose} aria-label={t("common.close")}>
-          <X size={15} />
-        </button>
-      </div>
-      <div className="mt-3 space-y-2">
+    <EditorPanel
+      title={
+        measurement
+          ? t("editor.measurement", { measurement })
+          : t("editor.newAnnotation")
+      }
+      onClose={onClose}
+    >
         <input
           value={name}
           onChange={(event) => onNameChange(event.target.value)}
@@ -98,8 +117,7 @@ export function DraftFeatureEditor({
             <Save size={13} /> {t("common.save")}
           </button>
         </div>
-      </div>
-    </div>
+    </EditorPanel>
   );
 }
 
@@ -135,16 +153,7 @@ export function SelectedFeatureEditor({
     : String(feature.properties?.tags || "");
 
   return (
-    <div className="absolute bottom-4 right-4 z-[500] w-[min(360px,calc(100%-32px))] rounded-2xl bg-white p-4 shadow-2xl">
-      <div className="flex items-center justify-between">
-        <h3 className="text-sm font-bold text-[#27342f]">
-          {t("editor.objectProperties")}
-        </h3>
-        <button type="button" onClick={onClose} aria-label={t("common.close")}>
-          <X size={15} />
-        </button>
-      </div>
-      <div className="mt-3 space-y-2">
+    <EditorPanel title={t("editor.objectProperties")} onClose={onClose}>
         <input
           value={String(
             feature.properties?.name ||
@@ -242,7 +251,6 @@ export function SelectedFeatureEditor({
             </button>
           </div>
         )}
-      </div>
-    </div>
+    </EditorPanel>
   );
 }

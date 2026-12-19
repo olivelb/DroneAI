@@ -1,12 +1,12 @@
 import type { GsTileQuantization } from "./contracts";
-import type {
-  GsTileOpacityStreams,
-  GsTilePlayCanvasColumns,
+import {
+  packGsTileColorDcFromView,
+  packGsTileShCoefficientsFromView,
+  type GsTileOpacityStreams,
+  type GsTilePlayCanvasColumns,
 } from "./decode";
-import { packGsTileNativeColorRecord } from "./native-color";
 import {
   createGsTileNativeShScratch,
-  packGsTileNativeShRecord,
   type GsTileNativeShStreams,
 } from "./native-sh";
 import { GSTILE_RECORD_BYTES } from "./pack";
@@ -180,19 +180,13 @@ export const decodeGsTileNativePayload = (
         quantization.opacityLogit.max,
       ),
     );
-    packGsTileNativeColorRecord(
+    packGsTileColorDcFromView(
+      view,
+      base,
+      quantization.colorDcScale,
+      baseOpacity,
       colorStream,
       record,
-      Math.fround(
-        view.getInt16(base + 22, true) * quantization.colorDcScale[0],
-      ),
-      Math.fround(
-        view.getInt16(base + 24, true) * quantization.colorDcScale[1],
-      ),
-      Math.fround(
-        view.getInt16(base + 26, true) * quantization.colorDcScale[2],
-      ),
-      baseOpacity,
     );
     const opacityScale = quantization.opacityShScale;
     opacityStreams[0][streamOffset] = baseOpacity;
@@ -227,20 +221,14 @@ export const decodeGsTileNativePayload = (
     opacityStreams[3][streamOffset + 3] =
       view.getInt8(base + 87) * opacityScale[14];
     const colorScale = quantization.colorShScale;
-    const coefficients = shScratch.coefficients;
-    for (let coefficient = 0; coefficient < 15; coefficient += 1) {
-      const index = coefficient * 3;
-      coefficients[index] = Math.fround(
-        view.getInt8(base + 28 + coefficient) * colorScale[coefficient],
-      );
-      coefficients[index + 1] = Math.fround(
-        view.getInt8(base + 43 + coefficient) * colorScale[coefficient + 15],
-      );
-      coefficients[index + 2] = Math.fround(
-        view.getInt8(base + 58 + coefficient) * colorScale[coefficient + 30],
-      );
-    }
-    packGsTileNativeShRecord(shScratch, shStreams, record);
+    packGsTileShCoefficientsFromView(
+      view,
+      base,
+      colorScale,
+      shScratch,
+      shStreams,
+      record,
+    );
 
     const maximumLogScale = Math.max(sx, sy, sz);
     // Reuse the exponential of the exact same selected argument, not a
