@@ -1,5 +1,13 @@
 version: 2
 
+registries:
+  # Public PyTorch CUDA 12.9 wheel index required to resolve torch/torchvision
+  # pins in requirements/ia-extra.{in,txt} without failing the pip group.
+  pytorch-cu129:
+    type: python-index
+    url: https://download.pytorch.org/whl/cu129
+    replaces-base: false
+
 updates:
   - package-ecosystem: github-actions
     directory: "/"
@@ -13,6 +21,8 @@ updates:
 
   - package-ecosystem: pip
     directory: "/requirements"
+    registries:
+      - pytorch-cu129
     schedule:
       interval: weekly
       day: monday
