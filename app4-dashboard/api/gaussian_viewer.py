@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 from datetime import UTC, datetime, timedelta
@@ -137,12 +138,17 @@ def gaussian_viewer_descriptor(
         manifest_entry = files.get(manifest_relative)
         if manifest_entry is None:
             raise ValueError("Viewer workspace does not publish its manifest")
-        payload = json.loads(
-            storage.get_object_bytes(
-                manifest_entry.blob.key,
-                max_bytes=MAX_VIEWER_MANIFEST_BYTES,
-            )
+        manifest_bytes = storage.get_object_bytes(
+            manifest_entry.blob.key,
+            max_bytes=MAX_VIEWER_MANIFEST_BYTES,
         )
+        if (
+            len(manifest_bytes) != manifest_entry.blob.size_bytes
+            or hashlib.sha256(manifest_bytes).hexdigest()
+            != manifest_entry.blob.checksum_sha256
+        ):
+            raise ValueError("GSTile manifest integrity differs from workspace manifest")
+        payload = json.loads(manifest_bytes)
         if not isinstance(payload, dict):
             raise ValueError("GSTile manifest must be a JSON object")
         validate_gstile_manifest(payload)

@@ -385,6 +385,8 @@ class StageExecutionControl:
             run = session.query(MissionStageRun).filter(
                 MissionStageRun.run_id == self.run_id
             ).with_for_update().one()
+            if run.status in {"succeeded", "failed"}:
+                return False
             mission = session.query(Mission).filter(Mission.id == run.mission_id).one()
             if mission.status in {"cancelled", "deleting", "deletion_failed"} or run.status == "cancelled":
                 self._cancelled.set()
@@ -456,6 +458,32 @@ def _artifact_id(context: StageExecutionContext, result: StageExecutionResult) -
     )
 
 
+def _assert_existing_artifact_matches(
+    existing: MissionArtifact,
+    *,
+    mission_id: int,
+    stage_run_id: int,
+    context: StageExecutionContext,
+    result: StageExecutionResult,
+) -> None:
+    parent_ids = {
+        cast(str, edge.parent.artifact_id)
+        for edge in existing.parent_edges
+    }
+    if (
+        existing.mission_id != mission_id
+        or existing.stage_run_id != stage_run_id
+        or existing.kind != result.kind
+        or existing.uri != result.uri
+        or existing.checksum_sha256 != result.checksum_sha256
+        or existing.size_bytes != result.size_bytes
+        or cast(dict[str, Any], existing.artifact_metadata or {})
+        != result.metadata
+        or parent_ids != {item.artifact_id for item in context.inputs}
+    ):
+        raise ValueError("Deterministic artifact identity has conflicting data")
+
+
 def _publish_result(
     context: StageExecutionContext,
     result: StageExecutionResult,
@@ -474,6 +502,22 @@ def _publish_result(
             MissionStageRun.run_id == context.run_id,
             MissionStageRun.mission_id == mission.id,
         ).with_for_update().one()
+        if run.status == "succeeded":
+            existing_succeeded = session.query(MissionArtifact).filter(
+                MissionArtifact.artifact_id == artifact_id
+            ).first()
+            if existing_succeeded is None:
+                raise ValueError(
+                    "Stage result cannot publish conflicting artifact after status succeeded"
+                )
+            _assert_existing_artifact_matches(
+                existing_succeeded,
+                mission_id=cast(int, mission.id),
+                stage_run_id=cast(int, run.id),
+                context=context,
+                result=result,
+            )
+            return artifact_id
         if mission.status in {"cancelled", "deleting", "deletion_failed"} or run.status == "cancelled":
             raise StageExecutionCancelled(f"Mission {context.vol_id} was cancelled")
         if run.status != "running":
@@ -516,22 +560,13 @@ def _publish_result(
                     )
                 )
         else:
-            parent_ids = {
-                cast(str, edge.parent.artifact_id)
-                for edge in existing.parent_edges
-            }
-            if (
-                existing.mission_id != mission.id
-                or existing.stage_run_id != run.id
-                or existing.kind != result.kind
-                or existing.uri != result.uri
-                or existing.checksum_sha256 != result.checksum_sha256
-                or existing.size_bytes != result.size_bytes
-                or cast(dict[str, Any], existing.artifact_metadata or {})
-                != result.metadata
-                or parent_ids != {item.artifact_id for item in context.inputs}
-            ):
-                raise ValueError("Deterministic artifact identity has conflicting data")
+            _assert_existing_artifact_matches(
+                existing,
+                mission_id=cast(int, mission.id),
+                stage_run_id=cast(int, run.id),
+                context=context,
+                result=result,
+            )
         record = cast(Any, run)
         record.quality_metrics = result.quality_metrics
         record.provenance = {
@@ -559,6 +594,8 @@ def _mark_terminal(
         run = session.query(MissionStageRun).filter(
             MissionStageRun.run_id == run_id
         ).with_for_update().one()
+        if run.status == "succeeded":
+            return "succeeded"
         mission = session.query(Mission).filter(Mission.id == run.mission_id).one()
         effective_status = (
             "cancelled"
@@ -578,7 +615,7 @@ def _mark_terminal(
                 "quality_gate_rejection": rejection_evidence,
             }
         record.heartbeat_at = datetime.now(UTC)
-        record.completed_at = record.heartbeat_at
+        record.completed_at = run.completed_at or record.heartbeat_at
         sync_analysis_stage(session, run)
         return effective_status
 

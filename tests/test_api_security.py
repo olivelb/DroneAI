@@ -1012,3 +1012,34 @@ def test_signed_session_uses_session_bucket_on_tiles_and_credential_bucket_on_au
     assert limited_auth.status_code == 429
     assert limited_auth.headers["X-RateLimit-Scope"] == "identity"
     assert limited_auth.headers["X-RateLimit-Limit"] == "1"
+
+
+def test_http_body_limit_rejects_oversized_chunked_json_with_413():
+    from pydantic import BaseModel
+
+    class Payload(BaseModel):
+        text: str
+
+    application = FastAPI()
+    application.add_middleware(
+        http_middleware.RequestBodyLimitMiddleware,
+        max_body_bytes=64,
+    )
+
+    @application.post("/chunked")
+    async def chunked(payload: Payload):
+        return {"length": len(payload.text)}
+
+    def body_chunks():
+        yield b'{"text":"'
+        yield b"x" * 100
+        yield b'"}'
+
+    response = TestClient(application).post(
+        "/chunked",
+        content=body_chunks(),
+        headers={"content-type": "application/json"},
+    )
+
+    assert response.status_code == 413
+    assert response.json() == {"detail": "Request body too large"}

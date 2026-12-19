@@ -164,3 +164,40 @@ def test_lag_telemetry_failure_does_not_fail_consumed_message(monkeypatch):
 
     assert observed_errors == []
     assert consumer.closed is True
+
+
+def test_status_broadcast_timeout_does_not_fail_committed_message(monkeypatch):
+    def process_message(*, consumer_group, handler, **_kwargs):
+        handler({"event_id": "status-timeout", "event_type": "status"})
+        return True
+
+    class Hub:
+        @staticmethod
+        def remember(event, _owner_subject):
+            return event["event_id"]
+
+        @staticmethod
+        async def broadcast(_payload, _owner_subject):
+            return None
+
+    def stalled_submit(coroutine, _loop):
+        coroutine.close()
+        def raise_timeout(timeout):
+            raise TimeoutError("broadcast timed out")
+        return SimpleNamespace(result=raise_timeout)
+
+    monkeypatch.setattr(realtime, "process_inbox_transaction", lambda *_args, **_kwargs: "applied")
+    monkeypatch.setattr(realtime, "process_message", process_message)
+    monkeypatch.setattr(realtime, "mission_owner_subject", lambda *_args, **_kwargs: "owner-1")
+    monkeypatch.setattr(realtime.asyncio, "run_coroutine_threadsafe", stalled_submit)
+
+    succeeded = realtime.handle_status_message(
+        consumer=SimpleNamespace(),
+        producer=SimpleNamespace(),
+        message=SimpleNamespace(),
+        hub=Hub(),
+        loop=SimpleNamespace(),
+        consumer_group="dashboard-api-realtime-pod-b",
+    )
+
+    assert succeeded is True

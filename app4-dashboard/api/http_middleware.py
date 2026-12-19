@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from contextlib import suppress
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -64,19 +65,30 @@ class RequestBodyLimitMiddleware:
                 return
 
         received = 0
+        exceeded = False
+        response_started = False
 
         async def limited_receive() -> Message:
-            nonlocal received
+            nonlocal received, exceeded
             message = await receive()
             if message["type"] == "http.request":
                 received += len(message.get("body", b""))
                 if received > self.max_body_bytes:
+                    exceeded = True
                     raise _RequestBodyTooLarge
             return message
 
-        try:
-            await self.app(scope, limited_receive, send)
-        except _RequestBodyTooLarge:
+        async def guarded_send(message: Message) -> None:
+            nonlocal response_started
+            if exceeded and not response_started:
+                return
+            if message["type"] == "http.response.start":
+                response_started = True
+            await send(message)
+
+        with suppress(_RequestBodyTooLarge):
+            await self.app(scope, limited_receive, guarded_send)
+        if exceeded and not response_started:
             await JSONResponse(
                 status_code=413, content={"detail": "Request body too large"}
             )(scope, receive, send)
