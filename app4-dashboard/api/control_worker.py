@@ -30,7 +30,12 @@ def _run_supervised_loops(stop_event: threading.Event) -> None:
             supervisor.raise_if_unhealthy()
             record_heartbeat("single")
     finally:
-        supervisor.stop()
+        surviving = tuple(supervisor.stop() or ())
+        if surviving:
+            logger.error(
+                "Control loops survived shutdown: %s",
+                ", ".join(surviving),
+            )
 
 
 def _run_elected_loops(
@@ -64,10 +69,19 @@ def _run_elected_loops(
         except ControlLeadershipError:
             logger.exception("Control worker lost PostgreSQL leadership")
         finally:
+            surviving: tuple[str, ...] = ()
             if supervisor is not None:
-                supervisor.stop()
+                surviving = tuple(supervisor.stop() or ())
             leadership.release()
             logger.info("Control worker released PostgreSQL leadership")
+            if surviving and not process_stop_event.is_set():
+                message = (
+                    "Control loops survived leadership loss and require process restart: "
+                    + ", ".join(surviving)
+                )
+                logger.critical(message)
+                process_stop_event.set()
+                raise RuntimeError(message)
 
 
 def run(stop_event: threading.Event | None = None) -> None:

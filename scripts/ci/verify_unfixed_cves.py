@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -80,6 +81,33 @@ def validate_waiver_registry(
     return active
 
 
+def expiring_waivers(
+    waiver_document: Any,
+    *,
+    today: dt.date,
+    within_days: int,
+) -> list[tuple[str, str, str, str, dt.date]]:
+    if within_days < 0:
+        raise ValueError("within_days must be non-negative")
+    validate_waiver_registry(waiver_document, today=today)
+    deadline = today + dt.timedelta(days=within_days)
+    expiring: list[tuple[str, str, str, str, dt.date]] = []
+    for waiver in waiver_document["waivers"]:
+        expires = dt.date.fromisoformat(waiver["expires"])
+        if today <= expires <= deadline:
+            expiring.append(
+                (
+                    waiver["id"],
+                    waiver["image"],
+                    waiver["package"],
+                    waiver["installed_version"],
+                    expires,
+                )
+            )
+    expiring.sort(key=lambda item: (item[4], item[1], item[0]))
+    return expiring
+
+
 def verify_unfixed_cves(
     report: Any,
     waiver_document: Any,
@@ -108,12 +136,27 @@ def main() -> int:
     parser.add_argument("--waivers", type=Path, required=True)
     parser.add_argument("--check-registry", action="store_true")
     parser.add_argument("--today", type=dt.date.fromisoformat, default=dt.datetime.now(dt.UTC).date())
+    parser.add_argument("--warn-within-days", type=int, default=0)
     args = parser.parse_args()
 
+    if args.warn_within_days < 0:
+        parser.error("--warn-within-days must be non-negative")
     waiver_document = json.loads(args.waivers.read_text(encoding="utf-8"))
     if args.check_registry:
         active = validate_waiver_registry(waiver_document, today=args.today)
         print(f"{args.waivers}: {len(active)} active waiver(s) as of {args.today}")
+        if args.warn_within_days > 0:
+            prefix = "::warning::" if os.getenv("GITHUB_ACTIONS") == "true" else "WARNING: "
+            for identifier, image, package, version, expires in expiring_waivers(
+                waiver_document,
+                today=args.today,
+                within_days=args.warn_within_days,
+            ):
+                days_left = (expires - args.today).days
+                print(
+                    f"{prefix}waiver {identifier} for {image} ({package}@{version}) "
+                    f"expires on {expires} ({days_left} day(s) remaining)"
+                )
         return 0
     if args.report is None or not args.image:
         parser.error("--report and --image are required unless --check-registry is set")

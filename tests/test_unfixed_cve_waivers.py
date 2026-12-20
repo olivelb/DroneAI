@@ -150,3 +150,40 @@ def test_check_registry_cli_mode(tmp_path) -> None:
     )
     assert expired.returncode != 0
     assert "expired" in expired.stderr
+
+
+def test_check_registry_warn_within_days_alerts_before_expiry(tmp_path) -> None:
+    import json
+    import subprocess
+    import sys
+
+    waivers_path = tmp_path / "waivers.json"
+    waivers_path.write_text(
+        json.dumps({"waivers": [_waiver("CVE-2026-0001", expires="2027-01-19")]}),
+        encoding="utf-8",
+    )
+    script = str(Path(__file__).resolve().parents[1] / "scripts" / "ci" / "verify_unfixed_cves.py")
+
+    silent = subprocess.run(
+        [sys.executable, script, "--check-registry", "--waivers", str(waivers_path),
+         "--today", "2027-01-04", "--warn-within-days", "14"],
+        capture_output=True, text=True,
+    )
+    assert silent.returncode == 0
+    assert "WARNING" not in silent.stdout
+
+    warn = subprocess.run(
+        [sys.executable, script, "--check-registry", "--waivers", str(waivers_path),
+         "--today", "2027-01-05", "--warn-within-days", "14"],
+        capture_output=True, text=True,
+    )
+    assert warn.returncode == 0
+    assert "14 day(s) remaining" in warn.stdout
+
+    expired = subprocess.run(
+        [sys.executable, script, "--check-registry", "--waivers", str(waivers_path),
+         "--today", "2027-01-20", "--warn-within-days", "14"],
+        capture_output=True, text=True,
+    )
+    assert expired.returncode != 0
+    assert "expired" in expired.stderr

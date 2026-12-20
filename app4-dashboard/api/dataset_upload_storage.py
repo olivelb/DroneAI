@@ -42,6 +42,22 @@ def storage_error_code(error: Exception) -> str | None:
     return code if isinstance(code, str) else None
 
 
+def _delete_object_if_present(key: str) -> None:
+    try:
+        storage.delete_object(key)
+    except Exception as error:
+        if storage_error_code(error) not in {"NoSuchKey", "404"}:
+            raise
+
+
+def _abort_multipart_if_present(key: str, upload_id: str) -> None:
+    try:
+        storage.abort_multipart_upload(key, upload_id)
+    except Exception as error:
+        if storage_error_code(error) != "NoSuchUpload":
+            raise
+
+
 def _record_initialization_error(
     session: Session,
     record_id: int,
@@ -104,11 +120,7 @@ def initialize_pending_files(session: Session, record_id: int) -> None:
         try:
             key = str(file_record.s3_key)
             for orphan_upload_id in storage.list_multipart_uploads(key):
-                try:
-                    storage.abort_multipart_upload(key, orphan_upload_id)
-                except Exception as error:
-                    if storage_error_code(error) != "NoSuchUpload":
-                        raise
+                _abort_multipart_if_present(key, orphan_upload_id)
             created_upload_id = storage.create_multipart_upload(
                 key,
                 content_type=str(file_record.content_type),
@@ -150,7 +162,10 @@ def _fail_file_completion(
     delete_owned_object: bool = False,
 ) -> NoReturn:
     if delete_owned_object:
-        storage.delete_object(str(file_record.s3_key))
+        try:
+            _delete_object_if_present(str(file_record.s3_key))
+        except Exception as delete_error:
+            logger.warning("Deferred deletion of rejected upload object %s: %s", file_record.s3_key, delete_error)
     file_record.status = "failed"
     file_record.last_error = message[:4000]
     record.status = "failed"
@@ -252,11 +267,7 @@ def complete_file_from_intent(
                 for index, part in enumerate(expected_parts)
             ]
             if observed_identity != expected_identity:
-                try:
-                    storage.abort_multipart_upload(str(file_record.s3_key), upload_id)
-                except Exception as abort_error:
-                    if storage_error_code(abort_error) != "NoSuchUpload":
-                        raise
+                _abort_multipart_if_present(str(file_record.s3_key), upload_id)
                 _fail_file_completion(
                     session,
                     record,
@@ -296,8 +307,13 @@ def complete_file_from_intent(
         _persist_transient_recovery_error(session, record, file_record, error)
         raise
     if not header_matches:
-        _fail_file_completion(session, record, file_record,
-                              "Uploaded image header does not match its filename extension")
+        _fail_file_completion(
+            session,
+            record,
+            file_record,
+            "Uploaded image header does not match its filename extension",
+            delete_owned_object=owned,
+        )
     file_record.status = "completed"
     file_record.etag = str(info["etag"])
     file_record.last_error = None
@@ -403,22 +419,22 @@ def abort_record(record: DatasetUploadSession) -> None:
     errors: list[str] = []
     for item in record.files:
         try:
+            key = str(item.s3_key)
             if item.status == "initializing":
-                for upload_id in storage.list_multipart_uploads(str(item.s3_key)):
-                    try:
-                        storage.abort_multipart_upload(str(item.s3_key), upload_id)
-                    except Exception as error:
-                        if storage_error_code(error) != "NoSuchUpload":
-                            raise
+                for upload_id in storage.list_multipart_uploads(key):
+                    _abort_multipart_if_present(key, upload_id)
             elif item.status == "uploading" and item.multipart_upload_id:
-                storage.abort_multipart_upload(
-                    str(item.s3_key),
-                    str(item.multipart_upload_id),
-                )
+                storage.abort_multipart_upload(key, str(item.multipart_upload_id))
             elif item.status == "completing":
                 raise RuntimeError("file completion is pending reconciliation")
             elif item.status == "completed":
-                storage.delete_object(str(item.s3_key))
+                _delete_object_if_present(key)
+            elif item.status == "failed":
+                if item.multipart_upload_id:
+                    _abort_multipart_if_present(key, str(item.multipart_upload_id))
+                info = storage.get_object_info(key)
+                if info is not None and object_identity(record, item, info)[0]:
+                    _delete_object_if_present(key)
             item.status = "aborted"
             item.last_error = None
         except Exception as error:

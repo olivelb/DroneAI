@@ -1,10 +1,12 @@
 # DroneAI production readiness
 
-Last structurally verified: 2026-12-19 (PR #403 / PR #404 static, CPU, frontend, Helm, API runtime & CVE dispositions)
+Last structurally verified: 2026-12-20 (Fable 6.3 audit remediation: DAI-23, DAI-24, DAI-01, DAI-21, DAI-07, DAI-22, DAI-08, DAI-16, DAI-10, DAI-25)
 
 
 This date records repository-level control-plane, migration, security and
-CPU-test verification. It is not a scientific promotion of a Gaussian profile
+CPU-test verification (optional local prerequisites `helm` and `plyfile`
+enable the rendered Helm template contract tests and PLY stream parity test).
+It is not a scientific promotion of a Gaussian profile
 and does not claim current-head CUDA/GPU, full-scene resident, OVH interruption
 or dataset-backed E2E qualification. Those evidence classes remain separate
 and must be attached to the release candidate that was actually executed.
@@ -75,8 +77,10 @@ and a one-pod disruption budget. A dedicated PostgreSQL connection owns one
 session-level advisory leadership lock; only that replica starts outbox,
 upload-recovery and stage-orchestration loops. Followers poll without executing
 control work and take over after the leader connection or pod disappears.
-Every leadership health check executes through the held connection, and loss
-stops all local loops before the replica competes again. Because leadership uses
+Every leadership health check executes through the held connection. On loss,
+`ControlLoopSupervisor.stop()` enforces a bounded thread join; if any thread
+survives shutdown, the worker refuses to start duplicate loops, releases
+leadership, and exits so Kubernetes restarts the pod cleanly. Because leadership uses
 a session-level advisory lock, control workers require a direct PostgreSQL
 connection rather than PgBouncer transaction pooling. Development keeps the
 single-worker mode available for SQLite and lightweight Compose use.

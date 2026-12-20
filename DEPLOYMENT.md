@@ -79,28 +79,31 @@ and `/data`, with isolated `.droneai/colmap-work` directories.
 Set `DRONEAI_DISCOVER_WORK_DRIVES=0` to expose only the primary root.
 
 The workspace configuration remains under `colmapWorker.workVolume`, even
-though the worker Deployment is retired. A cloud deployment may use:
+though the worker Deployment is retired. Multi-node cloud deployments default to
+a per-pod bounded `emptyDir` workspace (`ephemeral-workspace`) to avoid
+`ReadWriteOnce` attach conflicts across concurrent Stage Jobs:
 
 ```yaml
 colmapWorker:
   enabled: false
   workVolume:
     persistentClaim:
-      enabled: true
-      name: drone-ai-colmap-work
-      storageClass: csi-cinder-high-speed
-      size: 100Gi
+      enabled: false
     drives:
-      - name: cloud-workspace
-        existingClaim: drone-ai-colmap-work
-        label: Cloud persistent workspace
-    default: cloud-workspace
+      - name: ephemeral-workspace
+        emptyDir:
+          sizeLimit: 100Gi
+        label: Per-pod ephemeral workspace
+    default: ephemeral-workspace
 ```
 
-The PVC is created for Stage Jobs when requested. Helm validates the selected
-drive even without a COLMAP Deployment. Host directories must exist and be
-writable by the image's non-root UID/GID 10001; missing drives are not silently
-created on the node root filesystem.
+When upgrading an existing cluster that previously used `cloud-workspace`, keep
+that drive entry and its PVC in the catalog until all missions and active or
+pending stage runs referencing it have been drained or migrated; see the
+pre-migration inventory query in `CLOUD_DEPLOYMENT_OVHCLOUD_K3S.md`. Helm
+validates the selected drive even without a COLMAP Deployment. Host directories
+must exist and be writable by the image's non-root UID/GID 10001; missing drives
+are not silently created on the node root filesystem.
 
 ## Executable stages
 

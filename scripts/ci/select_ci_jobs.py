@@ -67,6 +67,7 @@ def _is_recognized_path(path: str) -> bool:
         ".github/compose.integration.yaml", "compose.test.yaml",
         "app2-ia/Dockerfile", "app4-dashboard/api/Dockerfile",
         "scripts/deploy/publish-preprod-images.sh",
+        ".github/workflows/cve-waiver-check.yml",
     }:
         return True
     if _under(path, "docs") or path.endswith(".md"):
@@ -74,7 +75,7 @@ def _is_recognized_path(path: str) -> bool:
     if any(_under(path, directory) for directory in (
         "shared", "app4-dashboard/api", "app4-dashboard/frontend",
         "app2-ia", "app1-colmap/dronegs", "alembic", "tests/integration",
-        "requirements", "charts/drone-ai", "infra/ovh",
+        "requirements", "charts/drone-ai", "infra/ovh", "security",
     )):
         return True
     if path.endswith(".py") and any(_under(path, directory) for directory in (
@@ -120,7 +121,12 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
                 "scripts/ci",
             )
         )
-        if is_python or path in {"Makefile", "pyproject.toml", "VERSION"} or _under(path, "requirements"):
+        if (
+            is_python
+            or path in {"Makefile", "pyproject.toml", "VERSION", ".github/workflows/cve-waiver-check.yml"}
+            or _under(path, "requirements")
+            or _under(path, "security")
+        ):
             selected["python"] = True
             recognized.add(path)
         if (
@@ -143,14 +149,21 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
             or path in DUPLICATION_TOOL_PATHS
         ):
             selected["duplication"] = True
-        if _under(path, "docs") or path.endswith(".md") or path in DOCUMENT_PATHS or path in {
-            "tools/check_markdown_links.py",
-            "tools/check_documentation_contracts.py",
-            "tools/production_qualification.py",
-            "tests/test_markdown_links.py",
-            "tests/test_documentation_contracts.py",
-            "tests/test_production_qualification.py",
-        }:
+        if (
+            _under(path, "docs")
+            or _under(path, "security")
+            or path.endswith(".md")
+            or path in DOCUMENT_PATHS
+            or path in {
+                "tools/check_markdown_links.py",
+                "tools/check_documentation_contracts.py",
+                "tools/production_qualification.py",
+                "tests/test_markdown_links.py",
+                "tests/test_documentation_contracts.py",
+                "tests/test_production_qualification.py",
+                ".github/workflows/cve-waiver-check.yml",
+            }
+        ):
             selected["docs"] = True
         if _under(path, "app1-colmap/dronegs") and not path.endswith(".md"):
             selected["dronegs"] = True

@@ -458,6 +458,8 @@ std::shared_ptr<std::vector<uint8_t>> Bundle::cachedRead(
   std::exception_ptr failure;
   try {
     data = loader();
+    if (!data)
+      throw std::runtime_error("GSTile loader returned null data");
   } catch (...) {
     failure = std::current_exception();
   }
@@ -477,11 +479,16 @@ std::shared_ptr<std::vector<uint8_t>> Bundle::cachedRead(
         cache.erase(oldest);
       }
       if (data->size() <= limit) {
-        cache[key] = {data, ++clock};
-        cachedBytes += data->size();
+        try {
+          cache.insert_or_assign(key, Cached{data, ++clock});
+          cachedBytes += data->size();
+        } catch (...) {
+          // Best-effort caching: avoid poisoning cachedBytes or blocking waiters on OOM.
+        }
       }
       flight->bytes = data;
     } else {
+      flight->bytes.reset();
       flight->error = failure;
     }
     flight->done = true;

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import PurePosixPath
 from typing import Any, Protocol, cast
@@ -29,19 +30,29 @@ class ViewerSession(Protocol):
     def query(self, *entities: Any) -> Any: ...
 
 
+@dataclass(frozen=True)
+class ViewerArtifactTarget:
+    artifact_id: str
+    organization_id: str
+    checksum_sha256: str
+    metadata: dict[str, Any]
+
+
 def _latest_viewer_artifact(
     session: ViewerSession,
     mission: ViewerMission,
+    *,
+    artifact_id: str | None = None,
 ) -> MissionArtifact:
+    query = session.query(MissionArtifact).filter(
+        MissionArtifact.mission_id == mission.id,
+        MissionArtifact.kind == "gaussian_viewer_bundle",
+    )
+    if artifact_id is not None:
+        query = query.filter(MissionArtifact.artifact_id == artifact_id)
     artifact = cast(
         MissionArtifact | None,
-        session.query(MissionArtifact)
-        .filter(
-            MissionArtifact.mission_id == mission.id,
-            MissionArtifact.kind == "gaussian_viewer_bundle",
-        )
-        .order_by(MissionArtifact.created_at.desc(), MissionArtifact.id.desc())
-        .first(),
+        query.order_by(MissionArtifact.created_at.desc(), MissionArtifact.id.desc()).first(),
     )
     if artifact is None:
         raise HTTPException(
@@ -49,6 +60,32 @@ def _latest_viewer_artifact(
             detail="Gaussian viewer is not available",
         )
     return artifact
+
+
+def resolve_viewer_artifact_target(
+    session: ViewerSession,
+    mission: ViewerMission,
+    *,
+    artifact_id: str | None = None,
+) -> ViewerArtifactTarget:
+    artifact = (
+        _latest_viewer_artifact(session, mission)
+        if artifact_id is None
+        else _latest_viewer_artifact(session, mission, artifact_id=artifact_id)
+    )
+    metadata = dict(cast(dict[str, Any], artifact.artifact_metadata or {}))
+    manifest_key = metadata.get("manifest_key")
+    if not isinstance(manifest_key, str) or not manifest_key:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Gaussian viewer artifact has no workspace manifest",
+        )
+    return ViewerArtifactTarget(
+        artifact_id=cast(str, artifact.artifact_id),
+        organization_id=mission.organization_id,
+        checksum_sha256=cast(str, artifact.checksum_sha256),
+        metadata=metadata,
+    )
 
 
 def _recommended_view(metadata: dict[str, Any]) -> dict[str, Any] | None:
@@ -105,26 +142,20 @@ def _recommended_view(metadata: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
-def gaussian_viewer_descriptor(
-    session: ViewerSession,
-    mission: ViewerMission,
+def build_gaussian_viewer_descriptor(
+    target: ViewerArtifactTarget,
     *,
     expires_seconds: int = VIEWER_URL_TTL_SECONDS,
     accept_zstd: bool = False,
 ) -> dict[str, Any]:
-    """Return a validated manifest plus browser-reachable pack URLs."""
+    """Validate manifest and sign pack URLs outside the database session."""
 
     if not 60 <= expires_seconds <= 3600:
         raise ValueError("Viewer URL lifetime must be between 60 and 3600 seconds")
-    artifact = _latest_viewer_artifact(session, mission)
-    metadata = cast(dict[str, Any], artifact.artifact_metadata or {})
-    manifest_key = metadata.get("manifest_key")
+    metadata = target.metadata
+    manifest_key = cast(str, metadata["manifest_key"])
     manifest_file = metadata.get("viewer_manifest_file", "manifest.json")
-    if not isinstance(manifest_key, str) or not manifest_key:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Gaussian viewer artifact has no workspace manifest",
-        )
+    signing_started_at = datetime.now(UTC)
     try:
         manifest_relative = safe_bundle_path(
             manifest_file,
@@ -132,8 +163,8 @@ def gaussian_viewer_descriptor(
         )
         files = resolve_workspace_files(
             manifest_key,
-            cast(str, artifact.checksum_sha256),
-            expected_organization_id=mission.organization_id,
+            target.checksum_sha256,
+            expected_organization_id=target.organization_id,
         )
         manifest_entry = files.get(manifest_relative)
         if manifest_entry is None:
@@ -226,12 +257,32 @@ def gaussian_viewer_descriptor(
     descriptor = {
         "schema": "droneai-gaussian-viewer-descriptor",
         "version": 1,
-        "artifactId": cast(str, artifact.artifact_id),
+        "artifactId": target.artifact_id,
         "bundleId": payload["bundleId"],
-        "expiresAt": (datetime.now(UTC) + timedelta(seconds=expires_seconds)).isoformat(),
+        "expiresAt": (signing_started_at + timedelta(seconds=expires_seconds)).isoformat(),
         "manifest": payload,
         "packs": signed_packs,
     }
     if recommended_view is not None:
         descriptor["recommendedView"] = recommended_view
     return descriptor
+
+
+def gaussian_viewer_descriptor(
+    session: ViewerSession,
+    mission: ViewerMission,
+    *,
+    expires_seconds: int = VIEWER_URL_TTL_SECONDS,
+    accept_zstd: bool = False,
+    artifact_id: str | None = None,
+) -> dict[str, Any]:
+    """Return a validated manifest plus browser-reachable pack URLs."""
+
+    if not 60 <= expires_seconds <= 3600:
+        raise ValueError("Viewer URL lifetime must be between 60 and 3600 seconds")
+    target = resolve_viewer_artifact_target(session, mission, artifact_id=artifact_id)
+    return build_gaussian_viewer_descriptor(
+        target,
+        expires_seconds=expires_seconds,
+        accept_zstd=accept_zstd,
+    )

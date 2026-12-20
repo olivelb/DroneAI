@@ -5,9 +5,9 @@ from __future__ import annotations
 import os
 import threading
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol, cast
-from uuid import NAMESPACE_URL, uuid5
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from sqlalchemy import text
 
@@ -57,6 +57,72 @@ class StageArtifactInput:
 
 
 LOCAL_WORKSPACE_REUSE_RUN_ID_PARAMETER = "local_workspace_reuse_run_id"
+EXECUTION_TOKEN_KEY = "execution_token"
+EXECUTION_GENERATION_KEY = "execution_generation"
+EXECUTION_LEASE_UNTIL_KEY = "execution_lease_until"
+
+
+def _execution_lease_seconds(heartbeat_interval: float) -> float:
+    raw = os.getenv("DRONEAI_STAGE_EXECUTION_LEASE_SECONDS", "").strip()
+    if not raw:
+        return max(90.0, heartbeat_interval * 6.0)
+    value = float(raw)
+    if value <= 0:
+        raise ValueError("DRONEAI_STAGE_EXECUTION_LEASE_SECONDS must be positive")
+    return value
+
+
+def _lease_is_active(provenance: dict[str, Any], now: datetime) -> bool:
+    raw_until = provenance.get(EXECUTION_LEASE_UNTIL_KEY)
+    if not isinstance(raw_until, str) or not raw_until.strip():
+        return False
+    try:
+        lease_until = datetime.fromisoformat(raw_until)
+    except ValueError:
+        return False
+    if lease_until.tzinfo is None:
+        lease_until = lease_until.replace(tzinfo=UTC)
+    return lease_until > now
+
+
+def _claim_execution_lease(
+    record: Any,
+    *,
+    now: datetime,
+    shared_subtask: bool,
+    lease_seconds: float | None,
+) -> tuple[str | None, int, bool]:
+    if shared_subtask:
+        return None, 0, True
+    provenance = dict(cast(dict[str, Any], record.provenance or {}))
+    existing_token = provenance.get(EXECUTION_TOKEN_KEY)
+    existing_generation = int(provenance.get(EXECUTION_GENERATION_KEY) or 0)
+    if (
+        record.status == "queued"
+        or not isinstance(existing_token, str)
+        or not existing_token
+        or not _lease_is_active(provenance, now)
+    ):
+        token = uuid4().hex
+        generation = existing_generation + 1
+        effective_lease = (
+            lease_seconds if lease_seconds is not None else _execution_lease_seconds(15.0)
+        )
+        provenance[EXECUTION_TOKEN_KEY] = token
+        provenance[EXECUTION_GENERATION_KEY] = generation
+        provenance[EXECUTION_LEASE_UNTIL_KEY] = (
+            now + timedelta(seconds=effective_lease)
+        ).isoformat()
+        record.provenance = provenance
+        return token, generation, True
+    return f"duplicate-{uuid4().hex}", existing_generation, False
+
+
+def _is_fenced_out(provenance: dict[str, Any] | None, execution_token: str | None) -> bool:
+    if execution_token is None:
+        return False
+    active_token = (provenance or {}).get(EXECUTION_TOKEN_KEY)
+    return bool(isinstance(active_token, str) and active_token and active_token != execution_token)
 
 
 @dataclass(frozen=True)
@@ -91,6 +157,9 @@ class StageExecutionContext:
     local_workspace_reuse_authorization: (
         LocalWorkspaceReuseAuthorization | None
     ) = None
+    execution_token: str | None = None
+    execution_generation: int = 0
+    authoritative_claim: bool = True
 
     @property
     def object_namespace(self) -> MissionObjectNamespace:
@@ -238,6 +307,8 @@ def load_stage_execution_context(
     expected_vol_id: str | None = None,
     expected_workspace_prefix: str | None = None,
     expected_owner_subject: str | None = None,
+    shared_subtask: bool = False,
+    lease_seconds: float | None = None,
 ) -> StageExecutionContext:
     """Claim or rejoin one durable Kubernetes stage execution."""
 
@@ -306,6 +377,12 @@ def load_stage_execution_context(
         )
         now = datetime.now(UTC)
         record = cast(Any, run)
+        execution_token, execution_generation, authoritative_claim = _claim_execution_lease(
+            record,
+            now=now,
+            shared_subtask=shared_subtask,
+            lease_seconds=lease_seconds,
+        )
         record.status = "running"
         record.started_at = run.started_at or now
         record.heartbeat_at = now
@@ -333,6 +410,9 @@ def load_stage_execution_context(
             local_workspace_reuse_authorization=(
                 local_workspace_reuse_authorization
             ),
+            execution_token=execution_token,
+            execution_generation=execution_generation,
+            authoritative_claim=authoritative_claim,
             inputs=tuple(
                 StageArtifactInput(
                     artifact_id=artifact_id,
@@ -364,12 +444,17 @@ class StageExecutionControl:
         run_id: str,
         organization_id: str | None,
         interval_seconds: float = 15.0,
+        *,
+        execution_token: str | None = None,
+        lease_seconds: float | None = None,
     ) -> None:
         if interval_seconds <= 0:
             raise ValueError("Heartbeat interval must be positive")
         self.run_id = run_id
         self.organization_id = organization_id
         self.interval_seconds = interval_seconds
+        self.execution_token = execution_token
+        self.lease_seconds = lease_seconds
         self._stop_event = threading.Event()
         self._cancelled = threading.Event()
         self._thread: threading.Thread | None = None
@@ -395,8 +480,22 @@ class StageExecutionControl:
                 record.completed_at = datetime.now(UTC)
                 sync_analysis_stage(session, run)
                 return False
+            now = datetime.now(UTC)
+            provenance = dict(cast(dict[str, Any], run.provenance or {}))
+            if _is_fenced_out(provenance, self.execution_token):
+                return False
             record = cast(Any, run)
-            record.heartbeat_at = datetime.now(UTC)
+            if self.execution_token is not None:
+                effective_lease = (
+                    self.lease_seconds
+                    if self.lease_seconds is not None
+                    else _execution_lease_seconds(self.interval_seconds)
+                )
+                provenance[EXECUTION_LEASE_UNTIL_KEY] = (
+                    now + timedelta(seconds=effective_lease)
+                ).isoformat()
+                record.provenance = provenance
+            record.heartbeat_at = now
             sync_analysis_stage(session, run)
             return True
 
@@ -522,6 +621,8 @@ def _publish_result(
             raise StageExecutionCancelled(f"Mission {context.vol_id} was cancelled")
         if run.status != "running":
             raise ValueError(f"Stage result cannot publish from status {run.status}")
+        if _is_fenced_out(cast(dict[str, Any], run.provenance or {}), context.execution_token):
+            raise ValueError("Stage execution attempt is no longer authoritative")
         existing = session.query(MissionArtifact).filter(
             MissionArtifact.artifact_id == artifact_id
         ).first()
@@ -589,6 +690,7 @@ def _mark_terminal(
     *,
     quality_metrics: dict[str, Any] | None = None,
     rejection_evidence: dict[str, Any] | None = None,
+    execution_token: str | None = None,
 ) -> str:
     with get_session(organization_id=organization_id) as session:
         run = session.query(MissionStageRun).filter(
@@ -596,6 +698,8 @@ def _mark_terminal(
         ).with_for_update().one()
         if run.status == "succeeded":
             return "succeeded"
+        if _is_fenced_out(cast(dict[str, Any], run.provenance or {}), execution_token):
+            return str(run.status)
         mission = session.query(Mission).filter(Mission.id == run.mission_id).one()
         effective_status = (
             "cancelled"
@@ -624,6 +728,8 @@ def _prepare_execution(
     expected_stage: StageId,
     run_id: str | None,
     heartbeat_interval_seconds: float | None,
+    *,
+    shared_subtask: bool = False,
 ) -> tuple[str, StageExecutionContext, float]:
     durable_run_id = run_id or os.getenv("DRONEAI_STAGE_RUN_ID", "").strip()
     if not durable_run_id:
@@ -636,6 +742,9 @@ def _prepare_execution(
         mission_id = int(raw_mission_id)
     else:
         mission_id = None
+    interval = heartbeat_interval_seconds
+    if interval is None:
+        interval = float(os.getenv("DRONEAI_STAGE_HEARTBEAT_SECONDS", "15"))
     context = load_stage_execution_context(
         durable_run_id,
         expected_stage,
@@ -648,10 +757,9 @@ def _prepare_execution(
         expected_owner_subject=(
             os.getenv("DRONEAI_OWNER_SUBJECT", "").strip() or None
         ),
+        shared_subtask=shared_subtask,
+        lease_seconds=_execution_lease_seconds(interval),
     )
-    interval = heartbeat_interval_seconds
-    if interval is None:
-        interval = float(os.getenv("DRONEAI_STAGE_HEARTBEAT_SECONDS", "15"))
     return durable_run_id, context, interval
 
 
@@ -659,6 +767,8 @@ def _record_execution_failure(
     durable_run_id: str,
     organization_id: str | None,
     error: Exception,
+    *,
+    execution_token: str | None = None,
 ) -> None:
     """Persist the shared terminal failure policy for every stage executor."""
 
@@ -674,6 +784,7 @@ def _record_execution_failure(
         rejection_evidence=(
             rejection.evidence if rejection is not None else None
         ),
+        execution_token=execution_token,
     )
     if terminal_status == "cancelled":
         raise StageExecutionCancelled(
@@ -698,6 +809,8 @@ def execute_one_shot_stage(
             durable_run_id,
             context.organization_id,
             interval,
+            execution_token=context.execution_token,
+            lease_seconds=_execution_lease_seconds(interval),
         ) as control:
             result = handler(context, control)
             control.raise_if_cancelled()
@@ -708,6 +821,7 @@ def execute_one_shot_stage(
             context.organization_id,
             "cancelled",
             None,
+            execution_token=context.execution_token,
         )
         raise
     except Exception as error:
@@ -715,6 +829,7 @@ def execute_one_shot_stage(
             durable_run_id,
             context.organization_id,
             error,
+            execution_token=context.execution_token,
         )
         raise
 
@@ -732,6 +847,7 @@ def execute_stage_subtask(
         expected_stage,
         run_id,
         heartbeat_interval_seconds,
+        shared_subtask=True,
     )
     try:
         with StageExecutionControl(

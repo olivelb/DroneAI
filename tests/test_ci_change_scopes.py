@@ -216,3 +216,8 @@ def test_merge_queue_is_classified_instead_of_unconditionally_running_everything
     source = (ROOT / "scripts/ci/select_ci_jobs.py").read_text()
     assert 'event_name in {"pull_request", "merge_group"}' in source
     assert "event_changed_paths" in source
+
+
+def test_security_waivers_and_expiry_workflow_do_not_rebuild_containers() -> None:
+    assert _enabled("security/unfixed-cve-waivers.json") == {"docs", "python"}
+    assert _enabled(".github/workflows/cve-waiver-check.yml") == {"docs", "python"}

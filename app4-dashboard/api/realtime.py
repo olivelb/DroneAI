@@ -71,6 +71,18 @@ class ConnectionIdentity:
     peer: str
 
 
+@dataclass
+class _ConnectionState:
+    identity: ConnectionIdentity
+    send_lock: asyncio.Lock
+    pending: deque[tuple[int | None, str]]
+    accepting: bool = True
+    replaying: bool = False
+    ready: bool = False
+    snapshot_seq: int = 0
+    overflowed: bool = False
+
+
 def status_consumer_group(instance_id: str | None = None) -> str:
     """Return a stable group unique to one API pod for broadcast fan-out."""
 
@@ -114,8 +126,12 @@ class StatusHub:
             "DRONEAI_WS_MAX_CONNECTIONS_PER_PEER", 100
         )
         self.history: OrderedDict[str, deque[str]] = OrderedDict()
+        self._history_entries: OrderedDict[str, deque[tuple[int, str]]] = OrderedDict()
+        self._broadcast_seqs: dict[str, deque[tuple[str, int]]] = {}
+        self._seq = 0
         self._history_messages = 0
         self.connections: dict[WebSocket, ConnectionIdentity] = {}
+        self._states: dict[WebSocket, _ConnectionState] = {}
         self._history_lock = threading.Lock()
 
     def _at_connection_limit(self, identity: ConnectionIdentity) -> bool:
@@ -129,6 +145,56 @@ class StatusHub:
             or sum(item.peer == identity.peer for item in values)
             >= self.max_connections_per_peer
         )
+
+    async def _send_with_deadline(
+        self,
+        websocket: WebSocket,
+        state: _ConnectionState,
+        message: str,
+        send_timeout: float,
+        deadline: float,
+    ) -> None:
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise TimeoutError("WebSocket replay deadline exceeded")
+        async with state.send_lock:
+            await asyncio.wait_for(
+                websocket.send_text(message),
+                timeout=min(send_timeout, max(0.05, remaining)),
+            )
+
+    async def _replay_and_drain(
+        self,
+        websocket: WebSocket,
+        state: _ConnectionState,
+        entries: list[tuple[int, str]],
+    ) -> bool:
+        send_timeout = _positive_float_setting("DRONEAI_WS_SEND_TIMEOUT_SECONDS", 2.0)
+        replay_timeout = _positive_float_setting("DRONEAI_WS_REPLAY_TIMEOUT_SECONDS", 10.0)
+        deadline = monotonic() + replay_timeout
+        try:
+            for _seq, message in entries:
+                await self._send_with_deadline(websocket, state, message, send_timeout, deadline)
+            while state.pending:
+                if state.overflowed:
+                    raise TimeoutError("Slow WebSocket consumer")
+                seq, message = state.pending.popleft()
+                if seq is not None and seq <= state.snapshot_seq:
+                    continue
+                await self._send_with_deadline(websocket, state, message, send_timeout, deadline)
+            if state.overflowed or websocket not in self._states:
+                raise TimeoutError("Slow WebSocket consumer")
+        except TimeoutError:
+            self.disconnect(websocket)
+            with suppress(Exception):
+                await asyncio.wait_for(
+                    websocket.close(code=1008, reason="Slow WebSocket consumer"),
+                    timeout=0.5,
+                )
+            return False
+        state.replaying = False
+        state.ready = True
+        return True
 
     async def connect(
         self,
@@ -148,35 +214,45 @@ class StatusHub:
         if self._at_connection_limit(identity):
             await websocket.close(code=4429, reason="WebSocket connection quota exceeded")
             return False
+        state = _ConnectionState(
+            identity=identity,
+            send_lock=asyncio.Lock(),
+            pending=deque(),
+        )
         self.connections[websocket] = identity
+        self._states[websocket] = state
         try:
             await websocket.accept()
             with self._history_lock:
-                history = list(self.history.get(owner_subject, ()))
-            for message in history:
-                await websocket.send_text(message)
+                entries = list(self._history_entries.get(owner_subject, ()))
+                state.snapshot_seq = entries[-1][0] if entries else self._seq
+                state.accepting = False
+                state.replaying = True
+            return await self._replay_and_drain(websocket, state, entries)
         except WebSocketDisconnect:
             self.disconnect(websocket)
             return False
-        except Exception:
+        except BaseException:
             self.disconnect(websocket)
             raise
-        return True
 
     def disconnect(self, websocket: WebSocket) -> None:
         self.connections.pop(websocket, None)
+        self._states.pop(websocket, None)
 
     async def _deliver(
         self,
         connection: WebSocket,
+        state: _ConnectionState,
         message: str,
         send_timeout: float,
     ) -> None:
         try:
-            await asyncio.wait_for(
-                connection.send_text(message),
-                timeout=send_timeout,
-            )
+            async with state.send_lock:
+                await asyncio.wait_for(
+                    connection.send_text(message),
+                    timeout=send_timeout,
+                )
         except Exception:
             self.disconnect(connection)
             with suppress(Exception):
@@ -185,38 +261,81 @@ class StatusHub:
                     timeout=0.5,
                 )
 
+    def _consume_broadcast_seq(self, message: str, owner_subject: str) -> int | None:
+        with self._history_lock:
+            queue = self._broadcast_seqs.get(owner_subject)
+            if not queue:
+                return None
+            if queue[0][0] == message:
+                return queue.popleft()[1]
+            for index, (payload, seq) in enumerate(queue):
+                if payload == message:
+                    del queue[index]
+                    return seq
+            return None
+
     async def broadcast(self, message: str, owner_subject: str) -> None:
-        targets = [
-            connection
-            for connection, identity in list(self.connections.items())
-            if identity.audience == owner_subject
-        ]
-        if not targets:
+        seq = self._consume_broadcast_seq(message, owner_subject)
+        max_pending = max(
+            self.history_size,
+            _positive_setting("DRONEAI_WS_PENDING_QUEUE_SIZE", 512),
+        )
+        ready_targets: list[tuple[WebSocket, _ConnectionState]] = []
+        for connection, state in list(self._states.items()):
+            if state.identity.audience != owner_subject or state.accepting:
+                continue
+            if state.replaying:
+                if len(state.pending) >= max_pending:
+                    state.overflowed = True
+                else:
+                    state.pending.append((seq, message))
+                continue
+            if state.ready:
+                ready_targets.append((connection, state))
+        if not ready_targets:
             return
         send_timeout = _positive_float_setting(
             "DRONEAI_WS_SEND_TIMEOUT_SECONDS",
             2.0,
         )
         await asyncio.gather(
-            *(self._deliver(connection, message, send_timeout) for connection in targets)
+            *(
+                self._deliver(connection, state, message, send_timeout)
+                for connection, state in ready_targets
+            )
         )
 
     def remember(self, event: JsonObject, owner_subject: str) -> str:
         payload = json.dumps(event)
         with self._history_lock:
+            self._seq += 1
+            seq = self._seq
             history = self.history.setdefault(
+                owner_subject,
+                deque(maxlen=self.history_size),
+            )
+            entries = self._history_entries.setdefault(
+                owner_subject,
+                deque(maxlen=self.history_size),
+            )
+            pending_seqs = self._broadcast_seqs.setdefault(
                 owner_subject,
                 deque(maxlen=self.history_size),
             )
             previous_size = len(history)
             history.append(payload)
+            entries.append((seq, payload))
+            pending_seqs.append((payload, seq))
             self._history_messages += len(history) - previous_size
             self.history.move_to_end(owner_subject)
+            self._history_entries.move_to_end(owner_subject)
             while (
                 len(self.history) > self.max_history_audiences
                 or self._history_messages > self.max_history_messages
             ):
-                _audience, evicted = self.history.popitem(last=False)
+                audience, evicted = self.history.popitem(last=False)
+                self._history_entries.pop(audience, None)
+                self._broadcast_seqs.pop(audience, None)
                 self._history_messages -= len(evicted)
         return payload
 
@@ -292,7 +411,11 @@ async def serve_status_connection(
                 )
                 return
             last_validation = now
-            await websocket.send_text('{"type":"ping"}')
+            state = hub._states.get(websocket)
+            if state is None:
+                return
+            async with state.send_lock:
+                await websocket.send_text('{"type":"ping"}')
     finally:
         hub.disconnect(websocket)
 

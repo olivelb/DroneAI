@@ -55,6 +55,12 @@ jobs:
       - run: python3 tools/check_markdown_links.py
       - name: Validate production qualification evidence
         run: python3 tools/production_qualification.py check-tree docs/benchmarks
+      - name: Validate unfixed CVE waiver registry
+        run: >-
+          python3 -m scripts.ci.verify_unfixed_cves
+          --check-registry
+          --waivers security/unfixed-cve-waivers.json
+          --warn-within-days 14
 
   dronegs-core:
     name: DroneGS native CPU contract tests

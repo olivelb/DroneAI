@@ -672,3 +672,89 @@ def test_duplicate_identical_publish_is_idempotent_on_succeeded_stage(execution_
         assert reconstruction.status == "succeeded"
         assert training.status == "queued"
         assert session.query(MissionArtifact).count() == 1
+
+
+def test_duplicate_worker_failure_cannot_block_authoritative_publish(execution_sessions):
+    run_id = "e" * 32
+    _mission_with_reconstruction(execution_sessions, run_id)
+    primary = stage_execution.load_stage_execution_context(run_id, "reconstruction")
+    duplicate = stage_execution.load_stage_execution_context(run_id, "reconstruction")
+    assert primary.authoritative_claim is True
+    assert duplicate.authoritative_claim is False
+    assert duplicate.execution_token != primary.execution_token
+
+    stage_execution._record_execution_failure(
+        run_id,
+        duplicate.organization_id,
+        RuntimeError("duplicate worker failed first"),
+        execution_token=duplicate.execution_token,
+    )
+    conflicting = StageExecutionResult(
+        kind="reconstruction_workspace",
+        uri="s3://drone-ai/missions/mission-e/bad.tar.zst",
+        checksum_sha256="b" * 64,
+        size_bytes=99,
+        metadata={"format": "tar.zst"},
+    )
+    with pytest.raises(ValueError, match="no longer authoritative"):
+        stage_execution._publish_result(duplicate, conflicting)
+
+    with execution_sessions() as session:
+        assert session.query(MissionStageRun).filter_by(run_id=run_id).one().status == "running"
+
+    valid = StageExecutionResult(
+        kind="reconstruction_workspace",
+        uri="s3://drone-ai/missions/mission-e/good.tar.zst",
+        checksum_sha256="a" * 64,
+        size_bytes=2048,
+        metadata={"format": "tar.zst"},
+    )
+    artifact_id = stage_execution._publish_result(primary, valid)
+    assert artifact_id
+    with execution_sessions() as session:
+        reconstruction = session.query(MissionStageRun).filter_by(run_id=run_id).one()
+        training = session.query(MissionStageRun).filter_by(stage="gaussian_training").one()
+        assert reconstruction.status == "succeeded"
+        assert training.status == "queued"
+        assert session.query(MissionArtifact).count() == 1
+
+
+def test_expired_lease_allows_replacement_worker_and_fences_old_owner(execution_sessions):
+    run_id = "f" * 32
+    _mission_with_reconstruction(execution_sessions, run_id)
+    old_context = stage_execution.load_stage_execution_context(run_id, "reconstruction")
+    with execution_sessions() as session:
+        run = session.query(MissionStageRun).filter_by(run_id=run_id).one()
+        run.provenance = {
+            **dict(run.provenance or {}),
+            stage_execution.EXECUTION_LEASE_UNTIL_KEY: "2020-01-01T00:00:00+00:00",
+        }
+
+    replacement = stage_execution.load_stage_execution_context(run_id, "reconstruction")
+    assert replacement.authoritative_claim is True
+    assert replacement.execution_generation == old_context.execution_generation + 1
+
+    stage_execution._record_execution_failure(
+        run_id,
+        old_context.organization_id,
+        RuntimeError("stale pod died"),
+        execution_token=old_context.execution_token,
+    )
+    assert (
+        stage_execution.StageExecutionControl(
+            run_id,
+            old_context.organization_id,
+            execution_token=old_context.execution_token,
+        ).heartbeat()
+        is False
+    )
+    valid = StageExecutionResult(
+        kind="reconstruction_workspace",
+        uri="s3://drone-ai/missions/mission-f/good.tar.zst",
+        checksum_sha256="1" * 64,
+        size_bytes=512,
+        metadata={"format": "tar.zst"},
+    )
+    stage_execution._publish_result(replacement, valid)
+    with execution_sessions() as session:
+        assert session.query(MissionStageRun).filter_by(run_id=run_id).one().status == "succeeded"

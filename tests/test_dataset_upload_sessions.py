@@ -973,3 +973,118 @@ def test_list_parts_nosuchupload_converges_when_object_already_completed(
 
     assert result["status"] == "completed"
     assert upload_session.query(DatasetUploadFile).one().status == "completed"
+
+
+def test_invalid_image_header_deletes_owned_object_and_abort_refunds_once(
+    upload_session, fake_storage
+):
+    principal = security.Principal("operator-1", "operator")
+    response = uploads.create_upload_session(
+        upload_session,
+        uploads.UploadSessionRequest(
+            dataset_name="bad-header-cleanup",
+            files=[{"name": "image.jpg", "size": 1024}],
+        ),
+        principal,
+    )
+    descriptor = response["files"][0]
+    fake_storage["completed"][descriptor["s3_key"]] = 1024
+    fake_storage["objects"][descriptor["s3_key"]] = b"NOT-A-JPEG" + b"\0" * 1014
+
+    with pytest.raises(HTTPException) as exc:
+        uploads.complete_upload_file(
+            upload_session,
+            response["session_id"],
+            descriptor["file_id"],
+            uploads.CompleteUploadFileRequest(parts=[{"part_number": 1, "etag": '"part-1"'}]),
+            principal,
+        )
+    assert exc.value.status_code == 422
+    assert descriptor["s3_key"] not in fake_storage["object_info"]
+
+    aborted = uploads.abort_upload_session(upload_session, response["session_id"], principal)
+    assert aborted["status"] == "aborted"
+    events = upload_session.query(OrganizationUsageEvent).filter_by(action="storage_released").all()
+    assert len(events) == 1
+
+
+def test_deferred_rejected_object_cleanup_blocks_refund_until_deleted(
+    upload_session, fake_storage, monkeypatch
+):
+    principal = security.Principal("operator-1", "operator")
+    response = uploads.create_upload_session(
+        upload_session,
+        uploads.UploadSessionRequest(
+            dataset_name="deferred-header-cleanup",
+            files=[{"name": "image.jpg", "size": 1024}],
+        ),
+        principal,
+    )
+    descriptor = response["files"][0]
+    key = descriptor["s3_key"]
+    fake_storage["completed"][key] = 1024
+    fake_storage["objects"][key] = b"NOT-A-JPEG" + b"\0" * 1014
+
+    original_delete = uploads.storage.delete_object
+    fail_delete = True
+
+    def flaky_delete(target_key):
+        if fail_delete:
+            raise RuntimeError("S3 delete temporarily unavailable")
+        original_delete(target_key)
+
+    monkeypatch.setattr(uploads.storage, "delete_object", flaky_delete)
+    with pytest.raises(HTTPException) as exc:
+        uploads.complete_upload_file(
+            upload_session,
+            response["session_id"],
+            descriptor["file_id"],
+            uploads.CompleteUploadFileRequest(parts=[{"part_number": 1, "etag": '"part-1"'}]),
+            principal,
+        )
+    assert exc.value.status_code == 422
+    assert key in fake_storage["object_info"]
+
+    with pytest.raises(HTTPException) as abort_exc:
+        uploads.abort_upload_session(upload_session, response["session_id"], principal)
+    assert abort_exc.value.status_code == 502
+    assert upload_session.query(OrganizationUsageEvent).filter_by(action="storage_released").count() == 0
+
+    fail_delete = False
+    aborted = uploads.abort_upload_session(upload_session, response["session_id"], principal)
+    assert aborted["status"] == "aborted"
+    assert key not in fake_storage["object_info"]
+    assert upload_session.query(OrganizationUsageEvent).filter_by(action="storage_released").count() == 1
+
+
+def test_abort_failed_file_does_not_delete_unowned_s3_object(upload_session, fake_storage):
+    principal = security.Principal("operator-1", "operator")
+    response = uploads.create_upload_session(
+        upload_session,
+        uploads.UploadSessionRequest(
+            dataset_name="foreign-object-guard",
+            files=[{"name": "image.jpg", "size": 1024}],
+        ),
+        principal,
+    )
+    descriptor = response["files"][0]
+    key = descriptor["s3_key"]
+    file_row = upload_session.query(DatasetUploadFile).one()
+    file_row.status = "failed"
+    upload_session.query(DatasetUploadSession).one().status = "failed"
+    fake_storage["object_info"][key] = {
+        "key": key,
+        "size": 1024,
+        "etag": '"foreign"',
+        "content_type": "image/jpeg",
+        "metadata": {
+            "droneai-upload-session": "other-session-id",
+            "droneai-upload-file": "other-file-id",
+            "expected-size": "1024",
+        },
+    }
+    upload_session.commit()
+
+    aborted = uploads.abort_upload_session(upload_session, response["session_id"], principal)
+    assert aborted["status"] == "aborted"
+    assert key in fake_storage["object_info"]
