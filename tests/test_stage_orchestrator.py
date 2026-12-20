@@ -1449,3 +1449,153 @@ def test_local_sam3_settings_fail_closed_without_pinned_snapshot(monkeypatch, di
     monkeypatch.setenv("DRONEAI_STAGE_SAM3_ARTIFACT_SHA256", sha)
     with pytest.raises(ValueError, match="Local SAM3 requires"):
         orchestrator.settings_from_environment()
+
+
+def test_reconcile_isolates_removed_work_drive_for_existing_and_missing_jobs(
+    stage_sessions, monkeypatch
+):
+    monkeypatch.setattr(orchestrator, "get_session", stage_sessions)
+    legacy_run_id = "1" * 32
+    valid_run_id = "2" * 32
+    _add_run(
+        stage_sessions,
+        "mission-legacy",
+        "owner-a",
+        legacy_run_id,
+        status="running",
+        mission_params={"work_drive": "cloud-workspace"},
+        run_parameters={"work_drive": "cloud-workspace"},
+    )
+    _add_run(
+        stage_sessions,
+        "mission-valid",
+        "owner-b",
+        valid_run_id,
+        status="queued",
+        mission_params={"work_drive": "ephemeral-workspace"},
+        run_parameters={"work_drive": "ephemeral-workspace"},
+    )
+    with stage_sessions() as session:
+        legacy = session.query(MissionStageRun).filter_by(run_id=legacy_run_id).one()
+        legacy.executor = "kubernetes-job"
+        legacy.job_name = "legacy-job"
+        legacy.dispatch_attempts = 1
+
+    class FakeK8sClient:
+        def __init__(self):
+            self.jobs = {"legacy-job": {"metadata": {"uid": "uid-legacy"}, "status": {}}}
+            self.created = []
+
+        def get(self, name):
+            if name not in self.jobs:
+                raise orchestrator.KubernetesApiError(404, f"missing {name}")
+            return self.jobs[name]
+
+        def create(self, job):
+            name = job["metadata"]["name"]
+            self.created.append(name)
+            self.jobs[name] = {"metadata": {"uid": f"uid-{name}"}, "status": {}}
+            return self.jobs[name]
+
+        def pods_for_job(self, _name):
+            return []
+
+        def delete(self, name, *, uid):
+            self.jobs.pop(name, None)
+
+    settings = _settings(
+        work_drives={
+            "ephemeral-workspace": orchestrator.StageJobWorkVolume(
+                {"emptyDir": {"sizeLimit": "100Gi"}}
+            )
+        },
+        work_drive_default="ephemeral-workspace",
+    )
+    client = FakeK8sClient()
+
+    # Case 1: existing Job on legacy PVC stays alive and does not block Mission B.
+    orchestrator.orchestrator_tick(client, settings)
+    assert len(client.created) == 1
+    with stage_sessions() as session:
+        legacy = session.query(MissionStageRun).filter_by(run_id=legacy_run_id).one()
+        valid = session.query(MissionStageRun).filter_by(run_id=valid_run_id).one()
+        assert legacy.status == "running"
+        assert valid.executor == "kubernetes-job"
+
+    # Case 2: disappeared Job with unconfigured drive fails cleanly per row.
+    client.jobs.pop("legacy-job")
+    orchestrator.orchestrator_tick(client, settings)
+    with stage_sessions() as session:
+        legacy = session.query(MissionStageRun).filter_by(run_id=legacy_run_id).one()
+        assert legacy.status == "failed"
+        assert "work_drive is not configured" in legacy.error_message
+
+
+def test_late_dispatch_error_does_not_clobber_succeeded_or_running_run(
+    stage_sessions, monkeypatch
+):
+    monkeypatch.setattr(orchestrator, "get_session", stage_sessions)
+    succeeded_id = "3" * 32
+    running_id = "4" * 32
+    _add_run(stage_sessions, "mission-succ", "owner-a", succeeded_id, status="succeeded")
+    _add_run(stage_sessions, "mission-run", "owner-b", running_id, status="running")
+    with stage_sessions() as session:
+        for run_id, job_name in ((succeeded_id, "job-succ"), (running_id, "job-run")):
+            run = session.query(MissionStageRun).filter_by(run_id=run_id).one()
+            run.executor = "kubernetes-job"
+            run.job_name = job_name
+            run.dispatch_attempts = 3
+            run.scheduled_at = datetime.now(UTC)
+
+    orchestrator._record_dispatch_error(
+        succeeded_id,
+        RuntimeError("late create timeout"),
+        3,
+        expected_job_name="job-succ",
+        expected_dispatch_attempts=3,
+    )
+    orchestrator._record_dispatch_error(
+        running_id,
+        RuntimeError("late create timeout"),
+        5,
+        expected_job_name="job-run",
+        expected_dispatch_attempts=3,
+    )
+    with stage_sessions() as session:
+        succ = session.query(MissionStageRun).filter_by(run_id=succeeded_id).one()
+        running = session.query(MissionStageRun).filter_by(run_id=running_id).one()
+        assert succ.status == "succeeded"
+        assert succ.error_message is None
+        assert succ.executor == "kubernetes-job"
+        assert running.status == "running"
+        assert running.executor == "kubernetes-job"
+        assert running.scheduled_at is not None
+
+
+def test_cleanup_confirmation_preserves_succeeded_status_on_cancelled_mission(
+    stage_sessions, monkeypatch
+):
+    monkeypatch.setattr(orchestrator, "get_session", stage_sessions)
+    run_id = "5" * 32
+    _add_run(stage_sessions, "mission-cancel-after-succ", "owner-a", run_id, status="succeeded")
+    with stage_sessions() as session:
+        mission = session.query(Mission).filter_by(vol_id="mission-cancel-after-succ").one()
+        mission.status = "cancelled"
+        run = session.query(MissionStageRun).filter_by(run_id=run_id).one()
+        run.executor = "kubernetes-job"
+        run.job_name = "job-done"
+
+    class GoneClient:
+        @staticmethod
+        def get(name):
+            raise orchestrator.KubernetesApiError(404, f"gone {name}")
+
+        @staticmethod
+        def pods_for_job(_name):
+            return []
+
+    orchestrator.reconcile_stage_jobs(GoneClient(), _settings())
+    with stage_sessions() as session:
+        run = session.query(MissionStageRun).filter_by(run_id=run_id).one()
+        assert run.status == "succeeded"
+        assert run.provenance.get(orchestrator.JOB_CLEANUP_CONFIRMED_AT_KEY)

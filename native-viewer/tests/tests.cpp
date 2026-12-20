@@ -513,7 +513,7 @@ int main() {
         expect(concurrentSplit.cacheBytes() == streamTotal,
                "Single-flight split cacheBytes avoids double counting");
       }
-      // Corrupted pack error must propagate cleanly to all waiting workers without deadlock.
+      // Corrupted and missing pack errors must propagate cleanly to all waiters without deadlock.
       auto badMulti = multi;
       badMulti[60] ^= 1;
       {
@@ -525,6 +525,11 @@ int main() {
       rejects([&] {
         Bundle broken(dir);
         broken.loadTiles(allLeaves, allLeaves.nodes, leafCount, cancel);
+      });
+      std::filesystem::remove(multiPath);
+      rejects([&] {
+        Bundle missingPack(dir);
+        missingPack.loadTiles(allLeaves, allLeaves.nodes, leafCount, cancel);
       });
       save(dir / "manifest.json", j);
     }

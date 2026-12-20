@@ -160,6 +160,7 @@ docs-check:
 	$(PYTHON) tools/production_qualification.py check-tree docs/benchmarks
 	$(PYTHON) tools/export_event_schemas.py --check
 	$(PYTHON) tools/check_platform_version.py
+	$(PYTHON) -m scripts.ci.verify_unfixed_cves --check-registry --waivers security/unfixed-cve-waivers.json --warn-within-days 14
 
 workflows-check:
 	actionlint

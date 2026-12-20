@@ -282,28 +282,34 @@ kubectl -n drone-ai create secret docker-registry regcred \
   --docker-password=<token>
 ```
 
-Create the persistent COLMAP workspace referenced by the cloud values:
+Multi-node preproduction and production overlays default to a per-pod bounded
+`ephemeral-workspace` (`emptyDir` with `sizeLimit: 100Gi`) rather than a shared
+`ReadWriteOnce` PVC, avoiding cross-node attach conflicts when multiple Stage
+Jobs run concurrently. Ensure worker nodes provide sufficient ephemeral disk
+capacity for the configured limit.
 
-```yaml
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: drone-ai-colmap-work
-  namespace: drone-ai
-spec:
-  accessModes: [ReadWriteOnce]
-  storageClassName: csi-cinder-high-speed
-  resources:
-    requests:
-      storage: 500Gi
+If you are migrating an existing deployment that still references the legacy
+`cloud-workspace` PVC, **keep the `cloud-workspace` entry in
+`colmapWorker.workVolume.drives` and keep the PVC until all linked runs have
+drained**. Before removing it, run this read-only inventory query against a
+connection permitted to read the target scope:
+
+```sql
+SELECT 'mission' AS scope, vol_id AS id, status, params->>'work_drive' AS work_drive
+FROM missions
+WHERE params->>'work_drive' = 'cloud-workspace'
+UNION ALL
+SELECT 'stage_run' AS scope, run_id AS id, status, parameters->>'work_drive' AS work_drive
+FROM mission_stage_runs
+WHERE parameters->>'work_drive' = 'cloud-workspace'
+UNION ALL
+SELECT 'active_default' AS scope, run_id AS id, status, COALESCE(parameters->>'work_drive', '<default>') AS work_drive
+FROM mission_stage_runs
+WHERE status IN ('queued', 'running') AND parameters->>'work_drive' IS NULL;
 ```
 
-Apply this manifest before Helm. The CSI driver binds the claim to real cloud
-block storage; a missing or unbound claim prevents the COLMAP pod from becoming
-ready instead of advertising an unusable workspace. The same drive catalog is
-also consumed by bounded Stage Jobs: the mission-selected
-`cloud-workspace` PVC is mounted at `/work`, so CAS restore and raster scratch
-data do not consume the Kubernetes node root filesystem.
+Only create a `ReadWriteOnce` PVC (`drone-ai-colmap-work`) if you explicitly
+retain single-node persistent scratch storage.
 
 ## Step 6: Create `values-cloud.yaml`
 
@@ -362,12 +368,13 @@ colmapWorker:
   enabled: false
   tag: "REPLACE_GIT_SHA"
   workVolume:
-    sizeLimit: 200Gi
+    sizeLimit: 100Gi
     drives:
-      - name: cloud-workspace
-        existingClaim: drone-ai-colmap-work
-        label: "Cloud persistent workspace"
-    default: cloud-workspace
+      - name: ephemeral-workspace
+        emptyDir:
+          sizeLimit: 100Gi
+        label: "Per-pod ephemeral workspace"
+    default: ephemeral-workspace
 
 processingWorker:
   tag: "REPLACE_GIT_SHA"

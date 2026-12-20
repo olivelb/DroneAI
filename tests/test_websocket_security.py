@@ -357,3 +357,166 @@ def test_status_hub_broadcast_isolates_slow_socket(monkeypatch):
     assert messages == ['{"ok":true}']
     assert slow_closed == (1008, "Slow WebSocket consumer")
     assert remaining == [fast]
+
+
+def test_status_hub_releases_quota_when_cancelled_during_accept_or_replay():
+    async def exercise():
+        accept_entered = asyncio.Event()
+        replay_entered = asyncio.Event()
+
+        class HangAcceptSocket(FakeWebSocket):
+            async def accept(self) -> None:
+                accept_entered.set()
+                await asyncio.sleep(5)
+
+        class HangReplaySocket(FakeWebSocket):
+            async def send_text(self, message: str) -> None:
+                replay_entered.set()
+                await asyncio.sleep(5)
+
+        hub = realtime.StatusHub(
+            max_connections=1,
+            max_connections_per_organization=10,
+            max_connections_per_credential=10,
+            max_connections_per_peer=10,
+        )
+        task1 = asyncio.create_task(
+            hub.connect(
+                HangAcceptSocket(peer="peer-a"),
+                "tenant-a:alice",
+                organization_id="tenant-a",
+                credential_id="cred-a",
+                peer="peer-a",
+            )
+        )
+        await accept_entered.wait()
+        task1.cancel()
+        try:
+            await task1
+        except asyncio.CancelledError:
+            pass
+        assert hub.connections == {}
+
+        hub.remember({"seq": 1}, "tenant-a:alice")
+        task2 = asyncio.create_task(
+            hub.connect(
+                HangReplaySocket(peer="peer-b"),
+                "tenant-a:alice",
+                organization_id="tenant-a",
+                credential_id="cred-b",
+                peer="peer-b",
+            )
+        )
+        await replay_entered.wait()
+        task2.cancel()
+        try:
+            await task2
+        except asyncio.CancelledError:
+            pass
+        assert hub.connections == {}
+
+        healthy = FakeWebSocket(peer="peer-c")
+        ok = await hub.connect(
+            healthy,
+            "tenant-a:alice",
+            organization_id="tenant-a",
+            credential_id="cred-c",
+            peer="peer-c",
+        )
+        return ok, len(hub.connections)
+
+    ok, active = asyncio.run(exercise())
+    assert ok is True
+    assert active == 1
+
+
+def test_status_hub_preserves_history_then_live_order_without_duplicates():
+    async def exercise():
+        accept_gate = asyncio.Event()
+        accept_entered = asyncio.Event()
+        replay_gate = asyncio.Event()
+        replay_entered = asyncio.Event()
+
+        class OrderingSocket(FakeWebSocket):
+            async def accept(self) -> None:
+                accept_entered.set()
+                await accept_gate.wait()
+                self.accepted = True
+
+            async def send_text(self, message: str) -> None:
+                if not self.messages:
+                    replay_entered.set()
+                    await replay_gate.wait()
+                self.messages.append(message)
+
+        hub = realtime.StatusHub(max_connections=5)
+        hub.remember({"seq": 1}, "tenant-a:alice")
+        hub.remember({"seq": 2}, "tenant-a:alice")
+        socket = OrderingSocket(peer="peer-order")
+        task = asyncio.create_task(
+            hub.connect(
+                socket,
+                "tenant-a:alice",
+                organization_id="tenant-a",
+                credential_id="cred-order",
+                peer="peer-order",
+            )
+        )
+        await accept_entered.wait()
+        # Broadcast during accept must not send before accept completes.
+        p_during_accept = hub.remember({"seq": 3}, "tenant-a:alice")
+        await hub.broadcast(p_during_accept, "tenant-a:alice")
+        assert socket.messages == []
+        accept_gate.set()
+
+        await replay_entered.wait()
+        # Broadcast during replay must queue behind history without reordering or dupes.
+        p_during_replay = hub.remember({"seq": 4}, "tenant-a:alice")
+        await hub.broadcast(p_during_replay, "tenant-a:alice")
+        replay_gate.set()
+        connected = await task
+        return connected, socket.messages
+
+    connected, messages = asyncio.run(exercise())
+    assert connected is True
+    import json
+    assert [json.loads(item)["seq"] for item in messages] == [1, 2, 3, 4]
+
+
+def test_status_hub_disconnects_client_when_pending_queue_overflows(monkeypatch):
+    monkeypatch.setenv("DRONEAI_WS_PENDING_QUEUE_SIZE", "2")
+
+    async def exercise():
+        replay_entered = asyncio.Event()
+        replay_gate = asyncio.Event()
+
+        class PausingReplaySocket(FakeWebSocket):
+            async def send_text(self, message: str) -> None:
+                replay_entered.set()
+                await replay_gate.wait()
+                self.messages.append(message)
+
+        hub = realtime.StatusHub(history_size=2, max_connections=5)
+        hub.remember({"seq": 1}, "tenant-a:alice")
+        socket = PausingReplaySocket(peer="peer-overflow")
+        task = asyncio.create_task(
+            hub.connect(
+                socket,
+                "tenant-a:alice",
+                organization_id="tenant-a",
+                credential_id="cred-o",
+                peer="peer-overflow",
+            )
+        )
+        await replay_entered.wait()
+        for seq in (2, 3, 4):
+            payload = hub.remember({"seq": seq}, "tenant-a:alice")
+            await hub.broadcast(payload, "tenant-a:alice")
+        replay_gate.set()
+        connected = await task
+        return connected, socket.closed, hub.connections
+
+    connected, closed, remaining = asyncio.run(exercise())
+    assert connected is False
+    assert closed == (1008, "Slow WebSocket consumer")
+    assert remaining == {}

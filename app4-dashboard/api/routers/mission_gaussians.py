@@ -8,7 +8,10 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 
 from shared.database import get_session
 
-from ..gaussian_viewer import gaussian_viewer_descriptor
+from ..gaussian_viewer import (
+    build_gaussian_viewer_descriptor,
+    resolve_viewer_artifact_target,
+)
 from ..mission_access import get_owned_mission
 from ..security import Principal, require_authenticated
 
@@ -40,7 +43,9 @@ def mission_gaussian_viewer(
     response: Response,
     principal: Annotated[Principal, Depends(require_authenticated)],
     owner_subject: Annotated[str | None, Query(max_length=256)] = None,
+    artifact_id: Annotated[str | None, Query(max_length=64)] = None,
 ) -> dict[str, object]:
+    accept_zstd = _accepts_zstd(request.headers.get("accept-encoding", ""))
     with get_session() as session:
         mission = get_owned_mission(
             session,
@@ -49,13 +54,15 @@ def mission_gaussian_viewer(
             requested_owner=owner_subject,
             action="gaussian_viewer",
         )
-        descriptor = gaussian_viewer_descriptor(
+        target = resolve_viewer_artifact_target(
             session,
             mission,
-            accept_zstd=_accepts_zstd(
-                request.headers.get("accept-encoding", "")
-            ),
+            artifact_id=artifact_id,
         )
+    descriptor = build_gaussian_viewer_descriptor(
+        target,
+        accept_zstd=accept_zstd,
+    )
     response.headers["Cache-Control"] = "private, no-store"
     response.headers["Vary"] = "Accept-Encoding"
     return descriptor

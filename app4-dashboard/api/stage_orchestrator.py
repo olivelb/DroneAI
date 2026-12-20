@@ -127,6 +127,7 @@ class ReservedStageJob:
     request: StageJobRequest
     config: StageJobConfig
     job_name: str
+    dispatch_attempts: int | None = None
 
 
 def stage_jobs_enabled() -> bool:
@@ -1000,22 +1001,38 @@ def reserve_ready_jobs(
                 "mission_id": mission.vol_id,
             },
         )
-        reserved.append(reserved_job)
+        reserved.append(
+            replace(reserved_job, dispatch_attempts=int(run.dispatch_attempts))
+        )
     for run, _mission in candidate_rows:
         sync_analysis_stage(session, run)
     return reserved
 
 
 def _record_dispatch_error(
-    run_id: str, error: Exception, maximum_attempts: int
+    run_id: str,
+    error: Exception,
+    maximum_attempts: int,
+    *,
+    expected_job_name: str | None = None,
+    expected_dispatch_attempts: int | None = None,
 ) -> None:
     with get_session() as session:
         run = (
             session.query(MissionStageRun)
             .filter(MissionStageRun.run_id == run_id)
             .with_for_update()
-            .one()
+            .one_or_none()
         )
+        if run is None or run.status != "queued":
+            return
+        if expected_job_name is not None and run.job_name != expected_job_name:
+            return
+        if (
+            expected_dispatch_attempts is not None
+            and int(run.dispatch_attempts) != expected_dispatch_attempts
+        ):
+            return
         run.dispatch_error = str(error)[:4000]
         if cast(int, run.dispatch_attempts) >= maximum_attempts:
             run.status = "failed"
@@ -1053,7 +1070,13 @@ def dispatch_reserved_jobs(
             _create_job(client, item)
         except Exception as error:
             logger.exception("Unable to create stage Job %s", item.job_name)
-            _record_dispatch_error(item.request.run_id, error, maximum_attempts)
+            _record_dispatch_error(
+                item.request.run_id,
+                error,
+                maximum_attempts,
+                expected_job_name=item.job_name,
+                expected_dispatch_attempts=item.dispatch_attempts,
+            )
 
 
 def _job_failure_message(status: dict[str, Any]) -> str:
@@ -1088,6 +1111,8 @@ def _job_has_condition(status: dict[str, Any], kind: str) -> bool:
 
 
 def _apply_job_status(session: Any, run: MissionStageRun, job: dict[str, Any], now: datetime) -> None:
+    if run.status not in ACTIVE_STATUSES:
+        return
     status = cast(dict[str, Any], job.get("status") or {})
     run.heartbeat_at = now
     if _job_has_condition(status, "Failed"):
@@ -1177,6 +1202,24 @@ def _observe_cleanup(client: KubernetesJobClient, names: list[str]) -> bool:
     return confirmed
 
 
+def _reconcile_reservation_snapshot(
+    run: MissionStageRun,
+    mission: Mission,
+    settings: StageOrchestratorSettings,
+) -> tuple[ReservedStageJob | None, str | None]:
+    try:
+        _repair_underprovisioned_resource_class(run)
+        return _reserved_job(run, mission, settings), None
+    except ValueError as error:
+        message = str(error)[:4000]
+        logger.warning(
+            "Stage Job manifest unavailable for %s during reconciliation: %s",
+            run.run_id,
+            message,
+        )
+        return None, message
+
+
 def reconcile_stage_jobs(
     client: KubernetesJobClient,
     settings: StageOrchestratorSettings,
@@ -1214,15 +1257,40 @@ def reconcile_stage_jobs(
             if cleanup:
                 provenance.setdefault("cleanup_requested_at", now.isoformat())
             run.provenance = provenance
-            reserved = None
-            if not cleanup:
-                _repair_underprovisioned_resource_class(run)
-                reserved = _reserved_job(run, mission, settings)
-            snapshots.append((str(run.run_id), str(run.status), str(mission.status), str(run.job_name), int(run.dispatch_attempts), cleanup, _cleanup_job_names(run), reserved))
+            reserved, reservation_error = (
+                (None, None)
+                if cleanup
+                else _reconcile_reservation_snapshot(run, mission, settings)
+            )
+            snapshots.append(
+                (
+                    str(run.run_id),
+                    str(run.status),
+                    str(mission.status),
+                    str(run.job_name),
+                    int(run.dispatch_attempts),
+                    cleanup,
+                    _cleanup_job_names(run),
+                    reserved,
+                    reservation_error,
+                )
+            )
 
-    for run_id, run_status, mission_status, name, attempts, cleanup, names, reserved in snapshots:
+    for (
+        run_id,
+        run_status,
+        mission_status,
+        name,
+        attempts,
+        cleanup,
+        names,
+        reserved,
+        reservation_error,
+    ) in snapshots:
         job = None
         missing = False
+        recreated = False
+        config_error: str | None = None
         confirmed = False
         observation_error = None
         try:
@@ -1237,10 +1305,16 @@ def reconcile_stage_jobs(
                     missing = True
                     if client.pods_for_job(name):
                         raise RuntimeError("Missing Job still has Pods; recreation deferred") from error
+                    if reserved is None and reservation_error is not None:
+                        config_error = reservation_error
+                        raise ValueError(
+                            f"Invalid Stage Job workspace configuration: {reservation_error}"
+                        ) from error
                     if attempts >= settings.maximum_dispatch_attempts:
                         raise ValueError("Stage Job disappeared after bounded retries") from error
                     if reserved is not None:
                         _create_job(client, reserved)
+                        recreated = True
         except Exception as error:
             observation_error = str(error)[:4000]
             logger.warning("Stage Job reconciliation deferred for %s: %s", run_id, observation_error)
@@ -1261,12 +1335,20 @@ def reconcile_stage_jobs(
                 continue
             provenance.pop("reconcile_token", None)
             provenance.pop("reconcile_lease_until", None)
+            if recreated:
+                provenance.pop("execution_token", None)
+                provenance.pop("execution_lease_until", None)
             run.provenance = provenance
             if (run.status, mission.status, run.job_name) != (run_status, mission_status, name):
                 continue
             observed_at = datetime.now(UTC)
             run.heartbeat_at = observed_at
-            if missing:
+            if missing and config_error is not None:
+                run.dispatch_error = observation_error
+                run.status = "failed"
+                run.error_message = f"Invalid Stage Job workspace configuration: {config_error}"[:4000]
+                run.completed_at = observed_at
+            elif missing:
                 run.dispatch_attempts = int(run.dispatch_attempts) + 1
                 run.dispatch_error = observation_error
                 if run.dispatch_attempts > settings.maximum_dispatch_attempts or (observation_error and run.dispatch_attempts >= settings.maximum_dispatch_attempts):
@@ -1278,7 +1360,7 @@ def reconcile_stage_jobs(
             elif cleanup:
                 if confirmed:
                     run.provenance = {**provenance, JOB_CLEANUP_CONFIRMED_AT_KEY: observed_at.isoformat()}
-                if run.status in ACTIVE_STATUSES or mission.status == "cancelled":
+                if run.status in ACTIVE_STATUSES:
                     run.status = "cancelled"
                     run.completed_at = run.completed_at or observed_at
             elif job is not None:

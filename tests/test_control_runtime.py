@@ -253,3 +253,58 @@ def test_http_probes_distinguish_liveness_from_readiness(monkeypatch):
     assert unavailable.body == (
         b'{"status":"unavailable","bootstrap_credentials_active":false}'
     )
+
+
+def test_control_supervisor_reports_surviving_threads_and_blocks_duplicates(monkeypatch):
+    release = threading.Event()
+    started = threading.Event()
+
+    def blocked_loop(*_args, **_kwargs):
+        started.set()
+        release.wait(5)
+
+    monkeypatch.setattr(control_runtime, "run_outbox_dispatcher", blocked_loop)
+    monkeypatch.setattr(control_runtime.dataset_uploads, "run_upload_cleanup", lambda _e: None)
+    monkeypatch.setattr(control_runtime, "run_retention_cleanup", lambda _e: None)
+    monkeypatch.setattr(control_runtime, "run_rate_limit_maintenance", lambda _e: None)
+    monkeypatch.setattr(control_runtime, "start_stage_orchestrator", lambda _e: None)
+
+    supervisor = control_runtime.start_control_loops()
+    try:
+        assert started.wait(1)
+        surviving = supervisor.stop(timeout_seconds=0.02)
+        assert surviving == ("outbox-dispatcher",)
+        with pytest.raises(RuntimeError, match="duplicate control loops"):
+            control_runtime.start_control_loops()
+    finally:
+        release.set()
+        supervisor.stop(timeout_seconds=2.0)
+
+
+def test_elected_worker_aborts_when_threads_survive_leadership_loss(monkeypatch):
+    process_stop = threading.Event()
+    released = []
+
+    class Leadership:
+        def raise_if_unhealthy(self):
+            raise control_worker.ControlLeadershipError("lease lost")
+
+        def release(self):
+            released.append(True)
+
+    class StuckSupervisor:
+        def raise_if_unhealthy(self):
+            return None
+
+        def stop(self):
+            return ("outbox-dispatcher",)
+
+    monkeypatch.setattr(control_worker, "try_acquire_control_leadership", lambda: Leadership())
+    monkeypatch.setattr(control_worker, "start_control_loops", lambda _e: StuckSupervisor())
+    monkeypatch.setattr(control_worker, "record_heartbeat", lambda _state: None)
+
+    with pytest.raises(RuntimeError, match="survived leadership loss"):
+        control_worker._run_elected_loops(process_stop, 0.001)
+
+    assert released == [True]
+    assert process_stop.is_set() is True

@@ -367,3 +367,65 @@ def test_descriptor_fails_closed_on_manifest_bytes_integrity_mismatch(monkeypatc
     assert error.value.status_code == 502
     assert "manifest integrity differs" in error.value.detail
     assert signed_calls == []
+
+
+def test_viewer_route_releases_db_session_before_signing_and_pins_expiry_clock(monkeypatch):
+    from contextlib import contextmanager
+    from datetime import UTC, datetime
+
+    events: list[str] = []
+    artifact = _artifact()
+    clock_ticks = iter(
+        [
+            datetime(2026, 12, 20, 12, 0, 0, tzinfo=UTC),
+            datetime(2026, 12, 20, 12, 0, 30, tzinfo=UTC),
+        ]
+    )
+
+    class FakeDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return next(clock_ticks)
+
+    @contextmanager
+    def fake_get_session():
+        events.append("session_open")
+        try:
+            yield SimpleNamespace()
+        finally:
+            events.append("session_closed")
+
+    monkeypatch.setattr(viewer_router, "get_session", fake_get_session)
+    monkeypatch.setattr(
+        viewer_router,
+        "get_owned_mission",
+        lambda *_a, **_kw: SimpleNamespace(id=7, organization_id="org-a"),
+    )
+    monkeypatch.setattr(viewer, "_latest_viewer_artifact", lambda *_a, **_kw: artifact)
+    monkeypatch.setattr(viewer, "resolve_workspace_files", lambda *_a, **_kw: _files())
+    monkeypatch.setattr(viewer, "datetime", FakeDateTime)
+
+    def read_manifest(*_a, **_kw):
+        events.append("read_manifest")
+        return json.dumps(_manifest()).encode()
+
+    def presign(key, *, expires):
+        events.append("presign")
+        return f"https://objects.example/{key}?ttl={expires}"
+
+    monkeypatch.setattr(viewer.storage, "get_object_bytes", read_manifest)
+    monkeypatch.setattr(viewer.storage, "get_presigned_url", presign)
+
+    response = SimpleNamespace(headers={})
+    request = SimpleNamespace(headers={})
+    result = viewer_router.mission_gaussian_viewer(
+        "vol-1",
+        request,
+        response,
+        SimpleNamespace(subject="alice", organization_id="org-a", role="viewer"),
+        artifact_id="artifact-viewer",
+    )
+
+    assert events == ["session_open", "session_closed", "read_manifest", "presign"]
+    assert result["expiresAt"] == "2026-12-20T12:15:00+00:00"
+    assert response.headers["Cache-Control"] == "private, no-store"
