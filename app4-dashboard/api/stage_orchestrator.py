@@ -26,6 +26,7 @@ from shared.database import (
 from shared.analysis_stages import sync_analysis_stage
 from shared.deployment_mode import bounded_stage_jobs_enabled
 from shared.detection_shard_receipts import complete_detection_shard_receipts
+from shared.detection_tile_planning import resolve_detection_tiling
 from shared.detection_sharding import (
     MAX_DETECTION_TILES,
     DetectionShardPlan,
@@ -563,15 +564,7 @@ def _prepare_detection_fanout(
     if not isinstance(raw_ai, dict):
         raise ValueError("Detection stage AI parameters must be an object")
     ai = cast(dict[str, Any], raw_ai)
-    tile_size = _integer_value(ai.get("tile_size") or 1_024, "Detection tile size")
-    overlap = _integer_value(
-        (
-            ai.get("tile_overlap")
-            if ai.get("tile_overlap") is not None
-            else tile_size // 4
-        ),
-        "Detection tile overlap",
-    )
+    tile_size, overlap = resolve_detection_tiling(ai)
     plan = build_detection_shard_plan(
         width,
         height,

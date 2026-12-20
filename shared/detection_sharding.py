@@ -9,7 +9,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any, cast
 
-from shared.detection_tile_planning import build_tile_starts
+from shared.detection_tile_planning import build_tile_starts, minimum_axis_overlap
 
 MAX_DETECTION_TILES = 100_000
 MAX_DETECTION_SHARDS = 256
@@ -55,6 +55,14 @@ class DetectionShardPlan:
     @property
     def shard_count(self) -> int:
         return len(self.shards)
+
+    @property
+    def effective_min_overlap_x(self) -> int:
+        return minimum_axis_overlap(self.x_starts, self.tile_size)
+
+    @property
+    def effective_min_overlap_y(self) -> int:
+        return minimum_axis_overlap(self.y_starts, self.tile_size)
 
     @property
     def pixel_amplification_ratio(self) -> float:

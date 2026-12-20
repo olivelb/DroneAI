@@ -83,6 +83,42 @@ class GaussianModel:
     def features(self) -> cp.ndarray:
         return cp.concatenate([self._features_dc, self._features_rest], axis=1)
 
+    def extract_render_attributes(
+        self,
+        indices: cp.ndarray | None = None,
+        *,
+        scaling_modifier: float = 1.0,
+    ) -> tuple[cp.ndarray, cp.ndarray, cp.ndarray, cp.ndarray, cp.ndarray, cp.ndarray]:
+        """Slice raw tensors before activating scales, quaternions, opacity, and SH."""
+        xyz = self._xyz
+        rotation = self._rotation
+        scaling = self._scaling
+        opacity_raw = self._opacity
+        features_dc = self._features_dc
+        features_rest = self._features_rest
+        opacity_sh = self._opacity_sh
+        sh_degree = int(self.active_sh_degree or 0)
+        if indices is not None:
+            xyz = xyz[indices]
+            rotation = rotation[indices]
+            scaling = scaling[indices]
+            opacity_raw = opacity_raw[indices]
+            features_dc = features_dc[indices]
+            if sh_degree > 0:
+                features_rest = features_rest[indices]
+            if opacity_sh.shape[1] > 0:
+                opacity_sh = opacity_sh[indices]
+        norms = cp.linalg.norm(rotation, axis=-1, keepdims=True)
+        quats = rotation / cp.maximum(norms, 1e-10)
+        scales = cp.exp(scaling) * scaling_modifier
+        opacities = (1.0 / (1.0 + cp.exp(-opacity_raw))).squeeze(-1)
+        sh_coeffs = (
+            cp.concatenate([features_dc, features_rest], axis=1)
+            if sh_degree > 0
+            else features_dc
+        )
+        return xyz, quats, scales, opacities, sh_coeffs, opacity_sh
+
     # ------------------------------------------------------------------
     #  Filtering
     # ------------------------------------------------------------------

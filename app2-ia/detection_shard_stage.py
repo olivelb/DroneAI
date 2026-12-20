@@ -75,7 +75,21 @@ def run_detection_shard_subtask(
             workspace,
             selective_restore=True,
         )
-        config = DetectionStageConfig.from_context(context)
+        raw_ai = context.parameters.get("ai")
+        ai_params = raw_ai if isinstance(raw_ai, dict) else {}
+        if ai_params.get("tile_size") is None or ai_params.get("tile_overlap") is None:
+            from dataclasses import replace
+
+            merged_ai = {
+                **ai_params,
+                "tile_size": ai_params.get("tile_size") if ai_params.get("tile_size") is not None else plan.tile_size,
+                "tile_overlap": ai_params.get("tile_overlap") if ai_params.get("tile_overlap") is not None else plan.overlap,
+            }
+            config = DetectionStageConfig.from_context(
+                replace(context, parameters={**context.parameters, "ai": merged_ai})
+            )
+        else:
+            config = DetectionStageConfig.from_context(context)
         raw, model_manifest, _raster_metadata = DetectionStageRunner(
             context,
             control,

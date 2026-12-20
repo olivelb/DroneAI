@@ -18,6 +18,7 @@ from rasterio.windows import Window
 from shared.detection_masks import geographic_mask_geometry, normalize_polygons
 from shared.detection_geometry import (
     build_tile_starts,
+    minimum_axis_overlap,
     dedupe_mission_detections as dedupe_mission_detections,
 )
 
@@ -125,6 +126,8 @@ def write_orthomosaic_tiles(
             "transform": list(src.transform.to_gdal()),
             "tile_size": tile_size,
             "overlap": overlap,
+            "effective_min_overlap_x": minimum_axis_overlap(x_starts, tile_size),
+            "effective_min_overlap_y": minimum_axis_overlap(y_starts, tile_size),
             "tiles_available": total_available,
             "tiles_written": len(records),
         }

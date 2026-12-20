@@ -461,6 +461,44 @@ def _average_group_attributes(
     return output, finite_averages
 
 
+def _validate_singleton_records(
+    records: np.ndarray,
+    errors: np.ndarray,
+) -> None:
+    finite = bool(np.all(np.isfinite(errors)))
+    for name in records.dtype.names or ():
+        if np.issubdtype(records.dtype[name], np.floating):
+            if not bool(np.all(np.isfinite(records[name]))):
+                finite = False
+                break
+    if not finite:
+        raise RuntimeError("GSTile moment matching produced non-finite proxy values")
+
+
+def _compact_group_subset(
+    ordered: np.ndarray,
+    ordered_errors: np.ndarray,
+    starts: np.ndarray,
+    ends: np.ndarray,
+    group_mask: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    selected_starts = starts[group_mask]
+    selected_ends = ends[group_mask]
+    sizes = selected_ends - selected_starts
+    offsets = np.arange(int(sizes.sum()), dtype=np.intp)
+    group_starts_out = np.empty(sizes.shape[0], dtype=np.intp)
+    np.cumsum(sizes[:-1], out=group_starts_out[1:])
+    group_starts_out[0] = 0
+    group_ends_out = group_starts_out + sizes
+    record_indices = offsets - np.repeat(group_starts_out - selected_starts, sizes)
+    return (
+        ordered[record_indices],
+        ordered_errors[record_indices],
+        group_starts_out,
+        group_ends_out,
+    )
+
+
 def _moment_match_ordered_groups(
     ordered: np.ndarray,
     ordered_errors: np.ndarray,
@@ -469,9 +507,40 @@ def _moment_match_ordered_groups(
     *,
     refit_directional_opacity: bool = False,
 ) -> _LodProxy:
-    """Moment-match contiguous groups using one deterministic vectorized pass."""
+    """Copy singletons verbatim and moment-match multi-primitive groups."""
 
     group_sizes = ends - starts
+    singleton_groups = group_sizes == 1
+    if np.any(singleton_groups):
+        singleton_record_indices = starts[singleton_groups]
+        singleton_records = ordered[singleton_record_indices]
+        singleton_errors = ordered_errors[singleton_record_indices].astype(np.float64, copy=True)
+        _validate_singleton_records(singleton_records, singleton_errors)
+        if np.all(singleton_groups):
+            return _LodProxy(singleton_records.copy(), singleton_errors)
+        merged_groups = ~singleton_groups
+        sub_records, sub_errors, sub_starts, sub_ends = _compact_group_subset(
+            ordered,
+            ordered_errors,
+            starts,
+            ends,
+            merged_groups,
+        )
+        merged_proxy = _moment_match_ordered_groups(
+            sub_records,
+            sub_errors,
+            sub_starts,
+            sub_ends,
+            refit_directional_opacity=refit_directional_opacity,
+        )
+        output = np.empty(starts.shape[0], dtype=ordered.dtype)
+        errors = np.empty(starts.shape[0], dtype=np.float64)
+        output[singleton_groups] = singleton_records
+        errors[singleton_groups] = singleton_errors
+        output[merged_groups] = merged_proxy.records
+        errors[merged_groups] = merged_proxy.errors
+        return _LodProxy(output, errors)
+
     group_index = np.repeat(np.arange(starts.shape[0], dtype=np.intp), group_sizes)
 
     positions = np.column_stack((ordered["x"], ordered["y"], ordered["z"])).astype(
@@ -500,9 +569,15 @@ def _moment_match_ordered_groups(
     merged_covariances = np.add.reduceat(
         covariances * mass[:, None, None], starts, axis=0
     ) / group_mass[:, None, None]
-    merged_covariances[:, 0, 0] += 1e-8
-    merged_covariances[:, 1, 1] += 1e-8
-    merged_covariances[:, 2, 2] += 1e-8
+    covariance_trace = (
+        merged_covariances[:, 0, 0]
+        + merged_covariances[:, 1, 1]
+        + merged_covariances[:, 2, 2]
+    )
+    diag_floor = np.maximum(1e-18, 1e-12 * covariance_trace)
+    merged_covariances[:, 0, 0] += diag_floor
+    merged_covariances[:, 1, 1] += diag_floor
+    merged_covariances[:, 2, 2] += diag_floor
 
     eigenvalues, eigenvectors = np.linalg.eigh(merged_covariances)
     descending = np.argsort(eigenvalues, axis=1)[:, ::-1]

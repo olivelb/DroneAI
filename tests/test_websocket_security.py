@@ -520,3 +520,27 @@ def test_status_hub_disconnects_client_when_pending_queue_overflows(monkeypatch)
     assert connected is False
     assert closed == (1008, "Slow WebSocket consumer")
     assert remaining == {}
+
+
+def test_status_hub_skips_replayed_seq_in_ready_branch_and_keeps_identical_events():
+    import json
+
+    async def exercise():
+        hub = realtime.StatusHub(max_connections=5)
+        seq1, payload1 = hub.remember_sequenced({"k": "same"}, "tenant-a:alice")
+        socket = FakeWebSocket(peer="peer-ready-dedup")
+        assert await hub.connect(
+            socket,
+            "tenant-a:alice",
+            organization_id="tenant-a",
+            credential_id="cred-dedup",
+            peer="peer-ready-dedup",
+        ) is True
+        # Broadcast of seq1 arriving after client transitioned to ready must be skipped.
+        await hub.broadcast(payload1, "tenant-a:alice", seq=seq1)
+        # Distinct event with identical JSON payload must still be delivered.
+        seq2, payload2 = hub.remember_sequenced({"k": "same"}, "tenant-a:alice")
+        await hub.broadcast(payload2, "tenant-a:alice", seq=seq2)
+        return [json.loads(item) for item in socket.messages]
+
+    assert asyncio.run(exercise()) == [{"k": "same"}, {"k": "same"}]

@@ -7,6 +7,7 @@ rendering.  No PyTorch or gsplat dependency.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 from typing import TypedDict
 
 import cupy as cp
@@ -85,6 +86,70 @@ def make_ortho_proj(
 #  Rendering entry point
 # ---------------------------------------------------------------------------
 
+def extract_model_render_attributes(
+    model: object,
+    indices: cp.ndarray | None = None,
+    *,
+    scaling_modifier: float = 1.0,
+    array_module: object | None = None,
+) -> tuple[cp.ndarray, cp.ndarray, cp.ndarray, cp.ndarray, cp.ndarray, cp.ndarray]:
+    """Extract render-ready attributes, indexing raw buffers before activation."""
+    xp: Any = cp if array_module is None else array_module
+    typed_model: Any = model
+    if hasattr(typed_model, "extract_render_attributes") and array_module is None:
+        return typed_model.extract_render_attributes(  # type: ignore[no-any-return]
+            indices=indices,
+            scaling_modifier=scaling_modifier,
+        )
+    if all(
+        hasattr(typed_model, attr)
+        for attr in ("_xyz", "_rotation", "_scaling", "_opacity", "_features_dc", "_features_rest", "_opacity_sh")
+    ):
+        sh_degree = int(getattr(typed_model, "active_sh_degree", 0) or 0)
+        xyz = typed_model._xyz
+        rotation = typed_model._rotation
+        scaling = typed_model._scaling
+        opacity_raw = typed_model._opacity
+        features_dc = typed_model._features_dc
+        features_rest = typed_model._features_rest
+        opacity_sh = typed_model._opacity_sh
+        if indices is not None:
+            xyz = xyz[indices]
+            rotation = rotation[indices]
+            scaling = scaling[indices]
+            opacity_raw = opacity_raw[indices]
+            features_dc = features_dc[indices]
+            if sh_degree > 0:
+                features_rest = features_rest[indices]
+            if opacity_sh.shape[1] > 0:
+                opacity_sh = opacity_sh[indices]
+        norms = xp.linalg.norm(rotation, axis=-1, keepdims=True)
+        quats = rotation / xp.maximum(norms, 1e-10)
+        scales = xp.exp(scaling) * scaling_modifier
+        opacities = (1.0 / (1.0 + xp.exp(-opacity_raw))).squeeze(-1)
+        sh_coeffs = (
+            xp.concatenate([features_dc, features_rest], axis=1)
+            if sh_degree > 0
+            else features_dc
+        )
+        return xyz, quats, scales, opacities, sh_coeffs, opacity_sh
+    means = typed_model.positions
+    quats = typed_model.rotations
+    scales = typed_model.scales * scaling_modifier
+    opacities = typed_model.opacity.squeeze(-1)
+    sh_coeffs = typed_model.features
+    opacity_sh = typed_model.opacity_sh
+    if indices is not None:
+        means = means[indices]
+        quats = quats[indices]
+        scales = scales[indices]
+        opacities = opacities[indices]
+        sh_coeffs = sh_coeffs[indices]
+        if opacity_sh.shape[1] > 0:
+            opacity_sh = opacity_sh[indices]
+    return means, quats, scales, opacities, sh_coeffs, opacity_sh
+
+
 def render_ortho(model: GaussianModel, settings: RasterSettings,
                  indices: cp.ndarray | None = None) -> RasterResult:
     """
@@ -97,22 +162,14 @@ def render_ortho(model: GaussianModel, settings: RasterSettings,
 
     Returns dict with 'image' (3, H, W) CuPy, 'depth' (1, H, W) CuPy.
     """
-    means = model.positions
-    quats = model.rotations
-    scales = model.scales * settings.scaling_modifier
-    opacities = model.opacity.squeeze(-1)
-    sh_coeffs = model.features
+    means, quats, scales, opacities, sh_coeffs, opacity_sh = (
+        extract_model_render_attributes(
+            model,
+            indices=indices,
+            scaling_modifier=settings.scaling_modifier,
+        )
+    )
     sh_degree = model.active_sh_degree
-    opacity_sh = model.opacity_sh
-
-    if indices is not None:
-        means = means[indices]
-        quats = quats[indices]
-        scales = scales[indices]
-        opacities = opacities[indices]
-        sh_coeffs = sh_coeffs[indices]
-        if opacity_sh.shape[1] > 0:
-            opacity_sh = opacity_sh[indices]
 
     if settings.viewmatrix is None:
         raise ValueError("RasterSettings.viewmatrix is required")

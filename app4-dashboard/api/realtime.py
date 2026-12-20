@@ -80,6 +80,7 @@ class _ConnectionState:
     replaying: bool = False
     ready: bool = False
     snapshot_seq: int = 0
+    last_sent_seq: int = 0
     overflowed: bool = False
 
 
@@ -173,15 +174,19 @@ class StatusHub:
         replay_timeout = _positive_float_setting("DRONEAI_WS_REPLAY_TIMEOUT_SECONDS", 10.0)
         deadline = monotonic() + replay_timeout
         try:
-            for _seq, message in entries:
+            for entry_seq, message in entries:
                 await self._send_with_deadline(websocket, state, message, send_timeout, deadline)
+                if entry_seq > state.last_sent_seq:
+                    state.last_sent_seq = entry_seq
             while state.pending:
                 if state.overflowed:
                     raise TimeoutError("Slow WebSocket consumer")
                 seq, message = state.pending.popleft()
-                if seq is not None and seq <= state.snapshot_seq:
+                if seq is not None and seq <= state.last_sent_seq:
                     continue
                 await self._send_with_deadline(websocket, state, message, send_timeout, deadline)
+                if seq is not None and seq > state.last_sent_seq:
+                    state.last_sent_seq = seq
             if state.overflowed or websocket not in self._states:
                 raise TimeoutError("Slow WebSocket consumer")
         except TimeoutError:
@@ -226,6 +231,7 @@ class StatusHub:
             with self._history_lock:
                 entries = list(self._history_entries.get(owner_subject, ()))
                 state.snapshot_seq = entries[-1][0] if entries else self._seq
+                state.last_sent_seq = state.snapshot_seq
                 state.accepting = False
                 state.replaying = True
             return await self._replay_and_drain(websocket, state, entries)
@@ -274,8 +280,16 @@ class StatusHub:
                     return seq
             return None
 
-    async def broadcast(self, message: str, owner_subject: str) -> None:
-        seq = self._consume_broadcast_seq(message, owner_subject)
+    async def broadcast(
+        self,
+        message: str,
+        owner_subject: str,
+        *,
+        seq: int | None = None,
+    ) -> None:
+        resolved_seq = (
+            seq if seq is not None else self._consume_broadcast_seq(message, owner_subject)
+        )
         max_pending = max(
             self.history_size,
             _positive_setting("DRONEAI_WS_PENDING_QUEUE_SIZE", 512),
@@ -288,9 +302,13 @@ class StatusHub:
                 if len(state.pending) >= max_pending:
                     state.overflowed = True
                 else:
-                    state.pending.append((seq, message))
+                    state.pending.append((resolved_seq, message))
                 continue
             if state.ready:
+                if resolved_seq is not None and resolved_seq <= state.last_sent_seq:
+                    continue
+                if resolved_seq is not None:
+                    state.last_sent_seq = resolved_seq
                 ready_targets.append((connection, state))
         if not ready_targets:
             return
@@ -306,6 +324,20 @@ class StatusHub:
         )
 
     def remember(self, event: JsonObject, owner_subject: str) -> str:
+        _seq, payload = self.remember_sequenced(
+            event,
+            owner_subject,
+            queue_for_broadcast=True,
+        )
+        return payload
+
+    def remember_sequenced(
+        self,
+        event: JsonObject,
+        owner_subject: str,
+        *,
+        queue_for_broadcast: bool = False,
+    ) -> tuple[int, str]:
         payload = json.dumps(event)
         with self._history_lock:
             self._seq += 1
@@ -318,14 +350,15 @@ class StatusHub:
                 owner_subject,
                 deque(maxlen=self.history_size),
             )
-            pending_seqs = self._broadcast_seqs.setdefault(
-                owner_subject,
-                deque(maxlen=self.history_size),
-            )
             previous_size = len(history)
             history.append(payload)
             entries.append((seq, payload))
-            pending_seqs.append((payload, seq))
+            if queue_for_broadcast:
+                pending_seqs = self._broadcast_seqs.setdefault(
+                    owner_subject,
+                    deque(maxlen=self.history_size),
+                )
+                pending_seqs.append((payload, seq))
             self._history_messages += len(history) - previous_size
             self.history.move_to_end(owner_subject)
             self._history_entries.move_to_end(owner_subject)
@@ -337,7 +370,7 @@ class StatusHub:
                 self._history_entries.pop(audience, None)
                 self._broadcast_seqs.pop(audience, None)
                 self._history_messages -= len(evicted)
-        return payload
+        return seq, payload
 
 
 status_hub = StatusHub()
@@ -462,12 +495,15 @@ def handle_status_message(
             source=message_location(message),
             handler=apply_mission_state,
         )
-        payload = hub.remember(event, owner_subject)
-        logger.debug("Broadcasting tenant status event %s", payload)
-        future = asyncio.run_coroutine_threadsafe(
-            hub.broadcast(payload, owner_subject),
-            loop,
-        )
+        if hasattr(hub, "remember_sequenced"):
+            seq, payload = hub.remember_sequenced(event, owner_subject)
+            logger.debug("Broadcasting tenant status event %s", payload)
+            coro = hub.broadcast(payload, owner_subject, seq=seq)
+        else:
+            payload = hub.remember(event, owner_subject)
+            logger.debug("Broadcasting tenant status event %s", payload)
+            coro = hub.broadcast(payload, owner_subject)
+        future = asyncio.run_coroutine_threadsafe(coro, loop)
         try:
             future.result(timeout=5)
         except Exception:

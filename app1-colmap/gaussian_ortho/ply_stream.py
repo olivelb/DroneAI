@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import math
 import os
 import shutil
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import BinaryIO, Callable, Iterable, Iterator
 
 import numpy as np
 
 from .partition import CellBounds
+from .sh_basis import evaluate_sh_basis_direction
 
 
 _VERTEX_PREFIX = b"element vertex "
@@ -441,33 +444,100 @@ def partition_opacity_weights(
     return weights, domain
 
 
-def _apply_optical_depth_weight(
-    records: np.ndarray,
-    weights: np.ndarray,
-) -> np.ndarray:
-    """Apply cell influence in alpha optical-depth space.
-
-    If coincident buffers contain the same Gaussian and their weights sum to
-    one, compositing the weighted copies reconstructs its original base alpha:
-    ``1 - product((1 - alpha) ** weight) == alpha``.
-    """
-
-    if "opacity" not in (records.dtype.names or ()):
-        raise ValueError("Seam-safe PLY merging requires an opacity property")
-    result = records.copy()
-    logits = np.asarray(result["opacity"], dtype=np.float64)
-    alpha = np.empty_like(logits)
+def _stable_sigmoid(logits: np.ndarray) -> np.ndarray:
+    alpha = np.empty_like(logits, dtype=np.float64)
     positive = logits >= 0.0
     alpha[positive] = 1.0 / (1.0 + np.exp(-logits[positive]))
     exp_logits = np.exp(logits[~positive])
     alpha[~positive] = exp_logits / (1.0 + exp_logits)
-    alpha = np.clip(alpha, 1.0e-7, 1.0 - 1.0e-7)
-    weighted_alpha = -np.expm1(weights * np.log1p(-alpha))
-    weighted_alpha = np.clip(weighted_alpha, 1.0e-7, 1.0 - 1.0e-7)
-    result["opacity"] = np.log(weighted_alpha / (1.0 - weighted_alpha))
-    for name in result.dtype.names or ():
-        if name.startswith("opacity_sh_"):
-            result[name] *= weights.astype(result.dtype[name])
+    return alpha
+
+
+@lru_cache(maxsize=16)
+def _opacity_sh_design_and_pinv(sh_count: int) -> tuple[np.ndarray, np.ndarray]:
+    """Return Fibonacci-sphere design matrix and pseudoinverse for opacity SH."""
+    degree = max(1, math.ceil(math.sqrt(sh_count + 1)) - 1)
+    sample_count = max(64, 4 * (sh_count + 1))
+    index = np.arange(sample_count, dtype=np.float64) + 0.5
+    z = 1.0 - 2.0 * index / sample_count
+    radius = np.sqrt(np.maximum(1.0 - z * z, 0.0))
+    phi = index * (math.pi * (3.0 - math.sqrt(5.0)))
+    x = radius * np.cos(phi)
+    y = radius * np.sin(phi)
+    rows = [
+        evaluate_sh_basis_direction(degree, (float(xv), float(yv), float(zv)))
+        for xv, yv, zv in zip(x, y, z, strict=True)
+    ]
+    basis = np.asarray(rows, dtype=np.float64)
+    design = np.empty((sample_count, 1 + sh_count), dtype=np.float64)
+    design[:, 0] = 1.0
+    design[:, 1:] = basis[:, 1 : 1 + sh_count]
+    pinv = np.linalg.pinv(design)
+    return design, pinv
+
+
+def _opacity_sh_property_names(dtype_names: tuple[str, ...]) -> tuple[str, ...]:
+    names = [name for name in dtype_names if name.startswith("opacity_sh_")]
+    return tuple(sorted(names, key=lambda item: int(item.rsplit("_", 1)[1])))
+
+
+def _apply_optical_depth_weight(
+    records: np.ndarray,
+    weights: np.ndarray,
+) -> np.ndarray:
+    """Apply cell influence in directional alpha optical-depth space.
+
+    If coincident buffers contain the same Gaussian and their weights sum to
+    one, compositing the weighted copies reconstructs its directional alpha:
+    ``1 - product((1 - alpha(d)) ** weight) == alpha(d)``.
+    """
+
+    dtype_names = records.dtype.names or ()
+    if "opacity" not in dtype_names:
+        raise ValueError("Seam-safe PLY merging requires an opacity property")
+    result = records.copy()
+    weight_values = np.asarray(weights, dtype=np.float64)
+    opacity_sh_names = _opacity_sh_property_names(dtype_names)
+    if not opacity_sh_names:
+        logits = np.asarray(result["opacity"], dtype=np.float64)
+        alpha = np.clip(_stable_sigmoid(logits), 1.0e-7, 1.0 - 1.0e-7)
+        weighted_alpha = -np.expm1(weight_values * np.log1p(-alpha))
+        weighted_alpha = np.clip(weighted_alpha, 1.0e-7, 1.0 - 1.0e-7)
+        result["opacity"] = np.log(weighted_alpha / (1.0 - weighted_alpha))
+        return result
+
+    sh_count = len(opacity_sh_names)
+    design, pinv = _opacity_sh_design_and_pinv(sh_count)
+    zero_logit = math.log(1.0e-7 / (1.0 - 1.0e-7))
+    w_zero = weight_values <= 0.0
+    w_one = np.isclose(weight_values, 1.0, rtol=0.0, atol=1.0e-12)
+    if np.any(w_zero):
+        result["opacity"][w_zero] = zero_logit
+        for name in opacity_sh_names:
+            result[name][w_zero] = 0.0
+    mid_indices = np.flatnonzero(~(w_zero | w_one))
+    if mid_indices.size == 0:
+        return result
+
+    chunk_size = 4096
+    coeffs = np.empty((mid_indices.size, 1 + sh_count), dtype=np.float64)
+    coeffs[:, 0] = result["opacity"][mid_indices]
+    for column, name in enumerate(opacity_sh_names, start=1):
+        coeffs[:, column] = result[name][mid_indices]
+    mid_weights = weight_values[mid_indices]
+    fitted = np.empty_like(coeffs)
+    for start in range(0, mid_indices.size, chunk_size):
+        stop = min(mid_indices.size, start + chunk_size)
+        dir_logits = coeffs[start:stop] @ design.T
+        alpha = np.clip(_stable_sigmoid(dir_logits), 1.0e-7, 1.0 - 1.0e-7)
+        weighted_alpha = -np.expm1(mid_weights[start:stop, None] * np.log1p(-alpha))
+        weighted_alpha = np.clip(weighted_alpha, 1.0e-7, 1.0 - 1.0e-7)
+        target_logits = np.log(weighted_alpha / (1.0 - weighted_alpha))
+        fitted[start:stop] = target_logits @ pinv.T
+
+    result["opacity"][mid_indices] = fitted[:, 0].astype(result.dtype["opacity"])
+    for column, name in enumerate(opacity_sh_names, start=1):
+        result[name][mid_indices] = fitted[:, column].astype(result.dtype[name])
     return result
 
 

@@ -18,6 +18,7 @@ import cupy as cp
 import numpy as np
 
 from .gaussian_model import GaussianModel
+from .ortho_grid import conservative_culling_margin_world, snap_ortho_grid
 from .rasterizer import RasterSettings, render_ortho, make_view_matrix
 
 
@@ -34,6 +35,8 @@ class OrthophotoResult(TypedDict):
 def _prepare_culling_geometry(
     model: GaussianModel,
     *,
+    gsd: float,
+    mip_filter_variance: float = 0.03,
     R_geo: np.ndarray | None,
     frame_origin: np.ndarray | None,
 ) -> tuple[cp.ndarray, cp.ndarray]:
@@ -48,7 +51,13 @@ def _prepare_culling_geometry(
     if R_geo is not None:
         rotation = cp.asarray(R_geo, dtype=cp.float32)
         positions = (rotation @ positions.T).T
-    return positions, model.scales.max(axis=-1) * 3.0
+    margin = conservative_culling_margin_world(
+        model.scales.max(axis=-1),
+        gsd,
+        mip_filter_variance,
+        array_module=cp,
+    )
+    return positions, margin
 
 
 def compute_ortho_extent(model: GaussianModel, pad: float = 1.0,
@@ -122,29 +131,22 @@ def render_orthophoto(model: GaussianModel, gsd: float = 0.02,
     else:
         x_min, x_max, y_min, y_max, z_min, z_max = extent
 
-    if pixel_dimensions is None:
-        W = math.ceil((x_max - x_min) / gsd)
-        H = math.ceil((y_max - y_min) / gsd)
-    else:
-        W, H = pixel_dimensions
-        tolerance = max(abs(gsd) * 1.0e-6, 1.0e-12)
-        if (
-            abs((x_max - x_min) - W * gsd) > tolerance
-            or abs((y_max - y_min) - H * gsd) > tolerance
-        ):
-            raise ValueError(
-                "pixel_dimensions are incompatible with extent and GSD"
-            )
-
-    if W <= 0 or H <= 0:
-        raise ValueError(f"Invalid ortho dimensions: {W}x{H} from extent "
-                         f"({x_min:.2f},{x_max:.2f}), ({y_min:.2f},{y_max:.2f}), gsd={gsd}")
+    W, H, (x_min, x_max, y_min, y_max) = snap_ortho_grid(
+        x_min,
+        x_max,
+        y_min,
+        y_max,
+        gsd,
+        pixel_dimensions=pixel_dimensions,
+    )
 
     # The culling geometry is invariant across output tiles.  Computing the
     # frame transform and activated maximum scale once avoids repeatedly
     # exponentiating and rotating every resident Gaussian.
     culling_positions, culling_margin = _prepare_culling_geometry(
         model,
+        gsd=gsd,
+        mip_filter_variance=mip_filter_variance,
         R_geo=R_geo,
         frame_origin=frame_origin,
     )
@@ -241,8 +243,17 @@ def _render_single_tile(
 
     # --- Per-tile frustum culling (in geo frame) ---
     if culling_positions is None or culling_margin is None:
+        tile_w_cull = x_max - x_min
+        tile_h_cull = y_max - y_min
+        cull_gsd = max(
+            tile_w_cull / width if width > 0 else 0.0,
+            tile_h_cull / height if height > 0 else 0.0,
+            1.0e-12,
+        )
         culling_positions, culling_margin = _prepare_culling_geometry(
             model,
+            gsd=cull_gsd,
+            mip_filter_variance=mip_filter_variance,
             R_geo=R_geo,
             frame_origin=frame_origin,
         )
