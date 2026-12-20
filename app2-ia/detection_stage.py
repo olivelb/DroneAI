@@ -22,6 +22,7 @@ from shared.detection_geometry import dedupe_mission_detections
 from shared.detection_masks import normalize_polygons
 from shared.detection_shard_results import DetectionAggregate
 from shared.detection_sharding import DetectionShardPlan, build_detection_shard_plan
+from shared.detection_tile_planning import resolve_detection_tiling
 from shared.geospatial_assets import detections_feature_collection
 from shared.json_io import atomic_write_json
 from shared.model_provenance import validate_model_manifest
@@ -79,21 +80,13 @@ class DetectionStageConfig:
             isinstance(item, str) and item.strip() for item in raw_classes
         ):
             raise ValueError("Detection classes must be non-empty strings")
-        tile_size = int(
-            str(ai.get("tile_size") or os.getenv("DETECTION_TILE_SIZE", "1024"))
+        tile_size, overlap = resolve_detection_tiling(
+            ai,
+            env_tile_size=os.getenv("DETECTION_TILE_SIZE"),
+            env_overlap=os.getenv("DETECTION_TILE_OVERLAP"),
         )
-        overlap = int(
-            str(
-                ai.get("tile_overlap")
-                or os.getenv("DETECTION_TILE_OVERLAP", str(tile_size // 4))
-            )
-        )
-        if not 256 <= tile_size <= 4096:
-            raise ValueError("Detection tile size must be between 256 and 4096")
         if backend == "sam3":
             validate_sam3_tile_size(tile_size)
-        if not 0 <= overlap < tile_size:
-            raise ValueError("Detection tile overlap must be smaller than tile size")
         model_variant = str(ai.get("model_variant") or "yolo26l").strip()
         if not model_variant or len(model_variant) > 128:
             raise ValueError("Detection model variant must contain 1 to 128 characters")
@@ -257,6 +250,8 @@ class DetectionStageRunner:
                 "transform": list(source.transform.to_gdal()),
                 "tile_size": self.config.tile_size,
                 "tile_overlap": self.config.overlap,
+                "effective_min_overlap_x": plan.effective_min_overlap_x,
+                "effective_min_overlap_y": plan.effective_min_overlap_y,
                 "tile_count": plan.tile_count,
                 "planned_inference_pixels": plan.planned_inference_pixels,
                 "pixel_amplification_ratio": plan.pixel_amplification_ratio,

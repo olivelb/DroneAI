@@ -21,7 +21,7 @@ from typing import Any
 import cupy as cp
 import numpy as np
 
-from .sh_basis import SH_C0, evaluate_sh_basis
+from .sh_basis import evaluate_sh_basis, evaluate_sh_constant_direction
 
 TILE_SIZE = 16
 
@@ -279,30 +279,16 @@ def rasterize_ortho(
             raise ValueError("sh_direction_rotation must be a 3x3 matrix")
         cam_fwd = direction_rotation @ cam_fwd
     cam_fwd = cam_fwd / cp.maximum(cp.linalg.norm(cam_fwd), 1.0e-10)
-    dirs = cp.broadcast_to(cam_fwd[None, :], (N, 3)).copy()
-
-    if opacity_sh is not None and opacity_sh.shape[1] > 0:
-        opacity_coefficients = opacity_sh.shape[1]
-        expected_coefficients = (int(sh_degree or 0) + 1) ** 2 - 1
-        if opacity_coefficients != expected_coefficients:
-            raise ValueError(
-                "opacity SH count must match the active color SH degree"
-            )
-        basis = eval_sh_basis(int(sh_degree or 0), dirs)
-        base = cp.clip(opacities, 1.0e-6, 1.0 - 1.0e-6)
-        logits = cp.log(base / (1.0 - base))
-        logits += cp.sum(
-            basis[:, 1 : opacity_coefficients + 1] * opacity_sh,
-            axis=1,
-        )
-        opacities = 1.0 / (1.0 + cp.exp(-logits))
-
-    if sh_degree is not None and sh_degree > 0:
-        colors = eval_sh(sh_degree, dirs, sh_coeffs)
-        colors = cp.clip(colors + 0.5, 0.0, None)
-    else:
-        colors = sh_coeffs[:, 0, :] * SH_C0 + 0.5
-        colors = cp.clip(colors, 0.0, None)
+    colors, updated_opacities = evaluate_sh_constant_direction(
+        int(sh_degree or 0),
+        cam_fwd,
+        sh_coeffs,
+        opacity_sh=opacity_sh,
+        opacities=opacities,
+        array_module=cp,
+    )
+    if updated_opacities is not None:
+        opacities = updated_opacities
     colors = cp.ascontiguousarray(colors.astype(cp.float32))
 
     # ---- 3. 3D covariance → 2D covariance ----

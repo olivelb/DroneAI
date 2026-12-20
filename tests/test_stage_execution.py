@@ -758,3 +758,55 @@ def test_expired_lease_allows_replacement_worker_and_fences_old_owner(execution_
     stage_execution._publish_result(replacement, valid)
     with execution_sessions() as session:
         assert session.query(MissionStageRun).filter_by(run_id=run_id).one().status == "succeeded"
+
+
+def test_stale_worker_progress_and_duplicate_one_shot_are_fenced(execution_sessions):
+    run_id = "9" * 32
+    _mission_with_reconstruction(execution_sessions, run_id)
+    old_context = stage_execution.load_stage_execution_context(run_id, "reconstruction")
+    with execution_sessions() as session:
+        run = session.query(MissionStageRun).filter_by(run_id=run_id).one()
+        run.provenance = {
+            **dict(run.provenance or {}),
+            stage_execution.EXECUTION_LEASE_UNTIL_KEY: "2020-01-01T00:00:00+00:00",
+        }
+
+    replacement = stage_execution.load_stage_execution_context(run_id, "reconstruction")
+    replacement_ctrl = stage_execution.StageExecutionControl(
+        run_id,
+        replacement.organization_id,
+        execution_token=replacement.execution_token,
+    )
+    replacement_ctrl.report_progress(80, 100)
+    with execution_sessions() as session:
+        saved = session.query(MissionStageRun).filter_by(run_id=run_id).one()
+        saved_progress = saved.progress
+        saved_metrics = dict(saved.quality_metrics or {})
+        saved_heartbeat = saved.heartbeat_at
+
+    stale_ctrl = stage_execution.StageExecutionControl(
+        run_id,
+        old_context.organization_id,
+        execution_token=old_context.execution_token,
+    )
+    with pytest.raises(StageExecutionCancelled, match="no longer authoritative"):
+        stale_ctrl.report_progress(1, 100)
+
+    with execution_sessions() as session:
+        after = session.query(MissionStageRun).filter_by(run_id=run_id).one()
+        assert after.progress == saved_progress == 80
+        assert after.quality_metrics == saved_metrics
+        assert after.heartbeat_at == saved_heartbeat
+
+    entered = 0
+
+    def handler(_ctx, _ctrl):
+        nonlocal entered
+        entered += 1
+        raise AssertionError("duplicate worker must not enter handler")
+
+    with pytest.raises(StageExecutionCancelled, match="already claimed"):
+        stage_execution.execute_one_shot_stage("reconstruction", handler, run_id=run_id)
+    assert entered == 0
+    with execution_sessions() as session:
+        assert session.query(MissionStageRun).filter_by(run_id=run_id).one().status == "running"

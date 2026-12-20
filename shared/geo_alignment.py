@@ -34,8 +34,30 @@ def estimate_sim3(
     target_mean = target.mean(axis=0)
     source_centered = source - source_mean
     target_centered = target - target_mean
+    source_singular = np.linalg.svd(source_centered, compute_uv=False)
+    target_singular = np.linalg.svd(target_centered, compute_uv=False)
+    eps = np.finfo(np.float64).eps
+    if float(source_singular[0]) <= eps:
+        raise ValueError("source point configuration is degenerate (rank 0)")
+    if float(target_singular[0]) <= eps:
+        raise ValueError("target point configuration is degenerate (rank 0)")
+    rank_tol = 1.0e-6
+    source_ratio = float(source_singular[1] / source_singular[0])
+    target_ratio = float(target_singular[1] / target_singular[0])
+    if source_ratio <= rank_tol:
+        raise ValueError(
+            "source point configuration is collinear (rank 1); "
+            "Sim(3) rotation around the line is indeterminate"
+        )
+    if target_ratio <= rank_tol:
+        raise ValueError(
+            "target point configuration is collinear (rank 1); "
+            "Sim(3) rotation around the line is indeterminate"
+        )
+    conditioning_ratio = min(source_ratio, target_ratio)
+
     source_variance = float(np.sum(source_centered**2) / source.shape[0])
-    if source_variance <= np.finfo(np.float64).eps:
+    if source_variance <= eps:
         raise ValueError("source point configuration is degenerate")
 
     covariance = target_centered.T @ source_centered / source.shape[0]
@@ -59,6 +81,8 @@ def estimate_sim3(
             "correspondences": int(source.shape[0]),
             "rmse": float(np.sqrt(np.mean(residuals**2))),
             "max_error": float(np.max(residuals)),
+            "conditioning_ratio": conditioning_ratio,
+            "near_collinear": conditioning_ratio < 1.0e-2,
         },
     }
 
@@ -178,6 +202,8 @@ def estimate_weighted_sim3(
             "robust_loss_scale": float(robust_loss_scale),
             "robust_loss_scope": "point_mahalanobis_norm",
             "optimizer_evaluations": int(result.nfev),
+            "conditioning_ratio": initial["fit"]["conditioning_ratio"],
+            "near_collinear": initial["fit"]["near_collinear"],
         },
     }
 

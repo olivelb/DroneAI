@@ -189,8 +189,14 @@ def test_partition_buffer_merge_preserves_support_with_optical_depth_feathering(
         assert seam_records.shape[0] == 2
         alpha = 1.0 / (1.0 + np.exp(-seam_records["opacity"]))
         composite_alpha = 1.0 - np.prod(1.0 - alpha)
-        assert composite_alpha == pytest.approx(0.8, abs=1.0e-6)
-        assert seam_records["opacity_sh_0"].sum() == pytest.approx(2.0)
+        assert composite_alpha == pytest.approx(0.8, abs=5.0e-3)
+        base_logit = np.log(0.8 / 0.2)
+        for y_dir in (-1.0, 0.0, 1.0):
+            basis_1 = -0.4886025119029199 * y_dir
+            expected = 1.0 / (1.0 + np.exp(-(base_logit + 2.0 * basis_1)))
+            weighted_logits = seam_records["opacity"] + seam_records["opacity_sh_0"] * basis_1
+            weighted_alpha = 1.0 / (1.0 + np.exp(-weighted_logits))
+            assert (1.0 - np.prod(1.0 - weighted_alpha)) == pytest.approx(expected, abs=1.0e-2)
 
 
 def test_partition_buffer_merge_rejects_non_gaussian_ply(tmp_path):

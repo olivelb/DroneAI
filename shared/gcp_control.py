@@ -16,6 +16,7 @@ from numpy.typing import NDArray
 from pyproj import CRS, Transformer
 
 from shared.geo_alignment import estimate_sim3, estimate_weighted_sim3
+from shared.geometry_metrics import max_pairwise_distance
 from shared.checksums import sha256_file
 from shared.gcp_bundle import validate_gcp_bundle
 from shared import storage
@@ -341,6 +342,125 @@ def intersect_rays(
     return np.linalg.solve(normal, right_hand_side), covariance, condition
 
 
+def _reprojection_residuals(
+    reconstruction: Any,
+    usable: list[tuple[GcpObservation, Any, np.ndarray, np.ndarray, float]],
+    point_xyz: np.ndarray,
+) -> list[float]:
+    residuals: list[float] = []
+    for observation, image, _, _, _ in usable:
+        projected = project_point(reconstruction, image, point_xyz)
+        residuals.append(
+            float("inf")
+            if projected is None
+            else float(np.linalg.norm(projected - np.asarray(observation.pixel_xy, dtype=np.float64)))
+        )
+    return residuals
+
+
+def _pair_candidates(count: int) -> list[tuple[int, int]]:
+    if count <= 20:
+        return [(i, j) for i in range(count) for j in range(i + 1, count)]
+    step = max(1, count // 16)
+    indices = list(range(0, count, step))[:16]
+    return [(indices[a], indices[b]) for a in range(len(indices)) for b in range(a + 1, len(indices))]
+
+
+def _well_conditioned_pair_point(
+    usable: list[tuple[GcpObservation, Any, np.ndarray, np.ndarray, float]],
+    idx_a: int,
+    idx_b: int,
+) -> tuple[np.ndarray, float] | None:
+    try:
+        pair_pt, _, pair_cond = intersect_rays(
+            [usable[idx_a][2], usable[idx_b][2]],
+            [usable[idx_a][3], usable[idx_b][3]],
+        )
+    except ValueError:
+        return None
+    if not math.isfinite(pair_cond) or pair_cond > 1.0e12:
+        return None
+    return pair_pt, pair_cond
+
+
+def _select_three_view_inliers(
+    reconstruction: Any,
+    usable: list[tuple[GcpObservation, Any, np.ndarray, np.ndarray, float]],
+    limit: float,
+) -> tuple[list[tuple[GcpObservation, Any, np.ndarray, np.ndarray, float]], np.ndarray | None, str | None]:
+    plausible_pairs: list[tuple[tuple[int, int], np.ndarray]] = []
+    for idx_a, idx_b in ((0, 1), (0, 2), (1, 2)):
+        candidate = _well_conditioned_pair_point(usable, idx_a, idx_b)
+        if candidate is None:
+            continue
+        pair_pt, _ = candidate
+        pair_res = _reprojection_residuals(reconstruction, [usable[idx_a], usable[idx_b]], pair_pt)
+        if all(math.isfinite(val) and val <= limit for val in pair_res):
+            plausible_pairs.append(((idx_a, idx_b), pair_pt))
+    if len(plausible_pairs) == 1:
+        (idx_a, idx_b), pair_pt = plausible_pairs[0]
+        return [usable[idx_a], usable[idx_b]], pair_pt, None
+    if len(plausible_pairs) > 1:
+        return [], None, "ambiguous_three_view_observations"
+    return [], None, "insufficient_reprojection_inliers"
+
+
+def _select_triangulation_inliers(
+    reconstruction: Any,
+    usable: list[tuple[GcpObservation, Any, np.ndarray, np.ndarray, float]],
+    threshold_px: float,
+) -> tuple[list[tuple[GcpObservation, Any, np.ndarray, np.ndarray, float]], np.ndarray | None, str | None]:
+    """Select a consistent inlier subset with explicit 3-view ambiguity handling."""
+    limit = float(threshold_px)
+    try:
+        initial, _, all_cond = intersect_rays([item[2] for item in usable], [item[3] for item in usable])
+    except ValueError:
+        initial = None
+        all_cond = float("inf")
+    if initial is not None and all_cond <= 1.0e12:
+        residuals = _reprojection_residuals(reconstruction, usable, initial)
+        if all(math.isfinite(val) and val <= limit for val in residuals):
+            return list(usable), initial, None
+    else:
+        residuals = [float("inf")] * len(usable)
+
+    count = len(usable)
+    if count == 2:
+        return [], None, "insufficient_reprojection_inliers"
+    if count == 3:
+        return _select_three_view_inliers(reconstruction, usable, limit)
+
+    best_score: tuple[int, float, float] | None = None
+    best_inliers: list[tuple[GcpObservation, Any, np.ndarray, np.ndarray, float]] = []
+    best_pt: np.ndarray | None = None
+    for idx_a, idx_b in _pair_candidates(count):
+        candidate = _well_conditioned_pair_point(usable, idx_a, idx_b)
+        if candidate is None:
+            continue
+        pair_pt, pair_cond = candidate
+        pair_res = _reprojection_residuals(reconstruction, usable, pair_pt)
+        inlier_vals = [val for val in pair_res if math.isfinite(val) and val <= limit]
+        if len(inlier_vals) < 2:
+            continue
+        score = (len(inlier_vals), -float(np.median(inlier_vals)), -pair_cond)
+        if best_score is None or score > best_score:
+            best_score = score
+            best_inliers = [item for item, val in zip(usable, pair_res, strict=True) if math.isfinite(val) and val <= limit]
+            best_pt = pair_pt
+    if len(best_inliers) >= 2 and best_pt is not None:
+        return best_inliers, best_pt, None
+    if initial is not None:
+        mask = _robust_observation_mask(residuals, limit)
+        inliers = [
+            item
+            for item, keep, val in zip(usable, mask, residuals, strict=True)
+            if keep and math.isfinite(val) and val <= limit
+        ]
+        if len(inliers) >= 2:
+            return inliers, initial, None
+    return [], None, "insufficient_reprojection_inliers"
+
+
 def _robust_observation_mask(residuals: list[float], threshold_px: float) -> list[bool]:
     values = np.asarray(residuals, dtype=np.float64)
     finite = np.isfinite(values)
@@ -422,11 +542,7 @@ def assess_gcp_alignment_quality(
     checkpoint_metrics = _gcp_role_metrics(points, "checkpoint")
     adjustment_metrics = _gcp_role_metrics(points, "adjustment")
     surveyed_xy = np.asarray([point["surveyed_xyz"][:2] for point in adjustment], dtype=np.float64)
-    if len(surveyed_xy) >= 2:
-        deltas = surveyed_xy[:, None, :] - surveyed_xy[None, :, :]
-        adjustment_baseline = float(np.max(np.linalg.norm(deltas, axis=2)))
-    else:
-        adjustment_baseline = 0.0
+    adjustment_baseline = max_pairwise_distance(surveyed_xy) if len(surveyed_xy) >= 2 else 0.0
 
     checks: list[dict[str, Any]] = []
 
@@ -563,25 +679,17 @@ def build_weighted_gcp_alignment(
             )
             continue
 
-        initial, _, _ = intersect_rays(
-            [item[2] for item in usable],
-            [item[3] for item in usable],
+        inlier_threshold_px = 3.0 * accuracy.image_px
+        inliers, initial, rejection_reason = _select_triangulation_inliers(
+            reconstruction,
+            usable,
+            inlier_threshold_px,
         )
-        reprojection = []
-        for observation, image, _, _, _ in usable:
-            projected = project_point(reconstruction, image, initial)
-            reprojection.append(
-                float("inf")
-                if projected is None
-                else float(np.linalg.norm(projected - np.asarray(observation.pixel_xy, dtype=np.float64)))
-            )
-        mask = _robust_observation_mask(reprojection, 3.0 * accuracy.image_px)
-        inliers = [item for item, keep in zip(usable, mask, strict=True) if keep]
-        if len(inliers) < 2:
+        if rejection_reason is not None or initial is None or len(inliers) < 2:
             rejected.append(
                 {
                     "point_id": point_id,
-                    "reason": "insufficient_reprojection_inliers",
+                    "reason": rejection_reason or "insufficient_reprojection_inliers",
                     "usable_observations": len(usable),
                     "inlier_observations": len(inliers),
                 }
@@ -596,6 +704,20 @@ def build_weighted_gcp_alignment(
             [item[3] for item in inliers],
             ray_sigmas,
         )
+        final_residuals = _reprojection_residuals(reconstruction, inliers, estimated)
+        final_limit = max(inlier_threshold_px * 1.5, inlier_threshold_px + 1.0e-6)
+        if not all(math.isfinite(val) and val <= final_limit for val in final_residuals):
+            rejected.append(
+                {
+                    "point_id": point_id,
+                    "reason": "insufficient_reprojection_inliers",
+                    "usable_observations": len(usable),
+                    "inlier_observations": sum(
+                        math.isfinite(val) and val <= final_limit for val in final_residuals
+                    ),
+                }
+            )
+            continue
         surveyed = np.asarray(transformer.transform(*surveyed_source), dtype=np.float64)
         triangulated.append(
             {

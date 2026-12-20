@@ -155,7 +155,7 @@ def parse_camera_projection_index(payload: bytes) -> CameraProjectionIndex:
     return CameraProjectionIndex(crs=crs, cameras=tuple(cameras))
 
 
-def _distort(model: str, params: tuple[float, ...], x: float, y: float) -> tuple[float, float]:
+def _distort(model: str, params: tuple[float, ...], x: float, y: float) -> tuple[float, float] | None:
     if model in {"SIMPLE_PINHOLE", "PINHOLE"}:
         return x, y
     if model == "SIMPLE_RADIAL":
@@ -173,13 +173,17 @@ def _distort(model: str, params: tuple[float, ...], x: float, y: float) -> tuple
             k3, k4, k5, k6 = params[8:12]
             numerator += k3 * radius2**3
             denominator = 1.0 + k4 * radius2 + k5 * radius2**2 + k6 * radius2**3
+            denom_scale = 1.0 + abs(k4 * radius2) + abs(k5 * radius2**2) + abs(k6 * radius2**3)
+            if not math.isfinite(denominator) or abs(denominator) <= 1.0e-12 * denom_scale:
+                return None
             radial = numerator / denominator
         else:
             radial = numerator
-        return (
-            x * radial + 2.0 * p1 * x * y + p2 * (radius2 + 2.0 * x * x),
-            y * radial + p1 * (radius2 + 2.0 * y * y) + 2.0 * p2 * x * y,
-        )
+        dist_x = x * radial + 2.0 * p1 * x * y + p2 * (radius2 + 2.0 * x * x)
+        dist_y = y * radial + p1 * (radius2 + 2.0 * y * y) + 2.0 * p2 * x * y
+        if not (math.isfinite(dist_x) and math.isfinite(dist_y)):
+            return None
+        return dist_x, dist_y
     if model == "OPENCV_FISHEYE":
         radius = math.hypot(x, y)
         if radius < 1.0e-12:
@@ -206,12 +210,19 @@ def project_world_point(
         return None
     normalized_x = camera_xyz[0] / camera_xyz[2]
     normalized_y = camera_xyz[1] / camera_xyz[2]
-    distorted_x, distorted_y = _distort(camera.model, camera.params, normalized_x, normalized_y)
+    distorted = _distort(camera.model, camera.params, normalized_x, normalized_y)
+    if distorted is None:
+        return None
+    distorted_x, distorted_y = distorted
     if camera.model in {"SIMPLE_PINHOLE", "SIMPLE_RADIAL", "RADIAL"}:
         focal, center_x, center_y = camera.params[:3]
-        return focal * distorted_x + center_x, focal * distorted_y + center_y
-    focal_x, focal_y, center_x, center_y = camera.params[:4]
-    return focal_x * distorted_x + center_x, focal_y * distorted_y + center_y
+        pixel_x, pixel_y = focal * distorted_x + center_x, focal * distorted_y + center_y
+    else:
+        focal_x, focal_y, center_x, center_y = camera.params[:4]
+        pixel_x, pixel_y = focal_x * distorted_x + center_x, focal_y * distorted_y + center_y
+    if not (math.isfinite(pixel_x) and math.isfinite(pixel_y)):
+        return None
+    return pixel_x, pixel_y
 
 
 def rank_projected_image_candidates(

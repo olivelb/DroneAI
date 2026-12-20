@@ -88,3 +88,48 @@ def evaluate_sh_basis(
 
     _write_sh_basis(degree, x, y, z, store)
     return result
+
+
+def evaluate_sh_constant_direction(
+    degree: int,
+    direction: Any,
+    sh_coeffs: Any,
+    *,
+    opacity_sh: Any | None = None,
+    opacities: Any | None = None,
+    array_module: Any,
+) -> tuple[Any, Any | None]:
+    """Evaluate SH color and optional directional opacity for one shared direction."""
+    active_degree = int(degree or 0)
+    if active_degree not in {0, 1, 2, 3}:
+        raise ValueError("spherical harmonic degree must be between zero and three")
+    dir_row = array_module.asarray(direction, dtype=array_module.float32).reshape(1, 3)
+    basis_1d = evaluate_sh_basis(active_degree, dir_row, array_module=array_module)[0]
+
+    updated_opacities = opacities
+    if opacity_sh is not None and int(opacity_sh.shape[1]) > 0:
+        if opacities is None:
+            raise ValueError("opacities are required when opacity_sh is provided")
+        opacity_coefficients = int(opacity_sh.shape[1])
+        expected_coefficients = (active_degree + 1) ** 2 - 1
+        if opacity_coefficients != expected_coefficients:
+            raise ValueError(
+                "opacity SH count must match the active color SH degree"
+            )
+        base = array_module.clip(opacities, 1.0e-6, 1.0 - 1.0e-6)
+        logits = array_module.log(base / (1.0 - base))
+        logits = logits + (opacity_sh @ basis_1d[1 : opacity_coefficients + 1])
+        updated_opacities = 1.0 / (1.0 + array_module.exp(-logits))
+
+    if active_degree > 0:
+        num_basis = int(basis_1d.shape[0])
+        num_coeffs = min(int(sh_coeffs.shape[1]), num_basis)
+        colors = array_module.tensordot(
+            sh_coeffs[:, :num_coeffs, :],
+            basis_1d[:num_coeffs],
+            axes=([1], [0]),
+        )
+        colors = array_module.clip(colors + 0.5, 0.0, None)
+    else:
+        colors = array_module.clip(sh_coeffs[:, 0, :] * SH_C0 + 0.5, 0.0, None)
+    return colors, updated_opacities

@@ -19,7 +19,9 @@ from __future__ import annotations
 import math
 import json
 import os
+import tempfile
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -428,6 +430,7 @@ class GaussianOrthoConfig:
     # Expert recovery may render a requested pixel grid while explicitly
     # accepting that the achieved Gaussian spacing misses its target.
     density_gate_enabled: bool = True
+    mosaic_memmap_pixel_threshold: int = 16_000_000
 
 
 @dataclass
@@ -2496,40 +2499,68 @@ def _axis_feather_weights(
     return clipped
 
 
-def execute_partitioned_gaussian_rasterization_phase(
-    config: GaussianOrthoConfig,
-    filtering_phase: GaussianFilteringPhaseState,
+@contextmanager
+def _mosaic_accumulators(
+    height: int,
+    width: int,
     *,
-    model_class: ModelFactory | None = None,
-    render_fn: Callable[..., dict[str, Any]] | None = None,
-    cupy_module: Any | None = None,
-) -> GaussianRasterizationPhaseState:
-    """Render resident buffers and feather them on one global pixel grid."""
-    geometry = filtering_phase.partition_geometry
-    partitions = filtering_phase.partition_models
-    if geometry is None or not partitions:
-        raise ValueError("Partitioned rasterization requires resident geometry")
-    _qualify_gaussian_density_for_rasterization(config, filtering_phase)
-    if model_class is None:
-        from .gaussian_model import GaussianModel
+    use_memmap: bool,
+) -> Iterator[tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """Allocate in-memory or temporary memmap mosaic accumulators with cleanup."""
+    if not use_memmap:
+        yield (
+            np.zeros((height, width, 3), dtype=np.float32),
+            np.zeros((height, width), dtype=np.float32),
+            np.zeros((height, width), dtype=np.float32),
+        )
+        return
+    with tempfile.TemporaryDirectory(prefix="droneai_ortho_accum_") as tmp_dir:
+        root = Path(tmp_dir)
+        rgb_acc: np.memmap[Any, Any] = np.memmap(
+            root / "rgb.f32",
+            dtype=np.float32,
+            mode="w+",
+            shape=(height, width, 3),
+        )
+        height_acc: np.memmap[Any, Any] = np.memmap(
+            root / "height.f32",
+            dtype=np.float32,
+            mode="w+",
+            shape=(height, width),
+        )
+        weight_acc: np.memmap[Any, Any] = np.memmap(
+            root / "weight.f32",
+            dtype=np.float32,
+            mode="w+",
+            shape=(height, width),
+        )
+        try:
+            yield rgb_acc, height_acc, weight_acc
+        finally:
+            rgb_acc.flush()
+            height_acc.flush()
+            weight_acc.flush()
+            del rgb_acc, height_acc, weight_acc
 
-        model_class = GaussianModel
-    if render_fn is None:
-        from .ortho_renderer import render_orthophoto
 
-        render_fn = cast(Callable[..., dict[str, Any]], render_orthophoto)
-    if cupy_module is None:
-        import cupy as cp
-
-        cupy_module = cp
-    x_min, x_max, y_min, y_max, z_min, z_max = geometry.render_extent
-    width = int(np.ceil((x_max - x_min) / geometry.local_gsd))
-    height = int(np.ceil((y_max - y_min) / geometry.local_gsd))
-    if width < 1 or height < 1:
-        raise RuntimeError("Resident Gaussian raster extent is empty")
-    rgb_accumulator: np.ndarray = np.zeros((height, width, 3), dtype=np.float32)
-    height_accumulator: np.ndarray = np.zeros((height, width), dtype=np.float32)
-    weight_accumulator: np.ndarray = np.zeros((height, width), dtype=np.float32)
+def _accumulate_and_finalize_partitions(
+    config: GaussianOrthoConfig,
+    geometry: GaussianRenderGeometry,
+    partitions: Sequence[Any],
+    *,
+    width: int,
+    height: int,
+    x_min: float,
+    y_max: float,
+    z_min: float,
+    z_max: float,
+    model_class: ModelFactory,
+    render_fn: Callable[..., dict[str, Any]],
+    cupy_module: Any,
+    rgb_accumulator: np.ndarray,
+    height_accumulator: np.ndarray,
+    weight_accumulator: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
     for index, partition in enumerate(partitions):
         px0, px1, py0, py1 = _partition_pixel_window(
             config,
@@ -2672,15 +2703,80 @@ def execute_partitioned_gaussian_rasterization_phase(
             where=valid,
         )
         height_map[row_start:row_stop] = np.where(valid, height_values, np.nan)
+    return rgb, height_map
+
+
+def execute_partitioned_gaussian_rasterization_phase(
+    config: GaussianOrthoConfig,
+    filtering_phase: GaussianFilteringPhaseState,
+    *,
+    model_class: ModelFactory | None = None,
+    render_fn: Callable[..., dict[str, Any]] | None = None,
+    cupy_module: Any | None = None,
+) -> GaussianRasterizationPhaseState:
+    """Render resident buffers and feather them on one global pixel grid."""
+    from .ortho_grid import snap_ortho_grid
+
+    geometry = filtering_phase.partition_geometry
+    partitions = filtering_phase.partition_models
+    if geometry is None or not partitions:
+        raise ValueError("Partitioned rasterization requires resident geometry")
+    _qualify_gaussian_density_for_rasterization(config, filtering_phase)
+    if model_class is None:
+        from .gaussian_model import GaussianModel
+
+        model_class = GaussianModel
+    if render_fn is None:
+        from .ortho_renderer import render_orthophoto
+
+        render_fn = cast(Callable[..., dict[str, Any]], render_orthophoto)
+    if cupy_module is None:
+        import cupy as cp
+
+        cupy_module = cp
+    x_min, x_max, y_min, y_max, z_min, z_max = geometry.render_extent
+    width, height, (x_min, x_max, y_min, y_max) = snap_ortho_grid(
+        x_min,
+        x_max,
+        y_min,
+        y_max,
+        geometry.local_gsd,
+    )
+    if width < 1 or height < 1:
+        raise RuntimeError("Resident Gaussian raster extent is empty")
+    env_threshold = os.getenv("DRONEAI_ORTHO_MEMMAP_PIXEL_THRESHOLD")
+    memmap_threshold = (
+        int(env_threshold)
+        if env_threshold is not None and env_threshold.strip()
+        else int(getattr(config, "mosaic_memmap_pixel_threshold", 16_000_000))
+    )
+    use_memmap = memmap_threshold > 0 and width * height >= memmap_threshold
+    with _mosaic_accumulators(height, width, use_memmap=use_memmap) as (
+        rgb_accumulator,
+        height_accumulator,
+        weight_accumulator,
+    ):
+        rgb, height_map = _accumulate_and_finalize_partitions(
+            config,
+            geometry,
+            partitions,
+            width=width,
+            height=height,
+            x_min=x_min,
+            y_max=y_max,
+            z_min=z_min,
+            z_max=z_max,
+            model_class=model_class,
+            render_fn=render_fn,
+            cupy_module=cupy_module,
+            rgb_accumulator=rgb_accumulator,
+            height_accumulator=height_accumulator,
+            weight_accumulator=weight_accumulator,
+        )
     result: dict[str, Any] = {
         "rgb": rgb,
         "height": height_map,
-        "extent": (
-            x_min,
-            x_min + width * geometry.local_gsd,
-            y_max - height * geometry.local_gsd,
-            y_max,
-        ),
+        "extent": (x_min, x_max, y_min, y_max),
         "gsd": geometry.local_gsd,
     }
     return GaussianRasterizationPhaseState(

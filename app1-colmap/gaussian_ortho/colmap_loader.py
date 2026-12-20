@@ -123,6 +123,8 @@ def load_colmap_reconstruction(
     *,
     max_reproj_error: float = 1.0,
     min_track_length: int = 3,
+    spatial_filter: bool = True,
+    max_camera_distance: float | None = None,
 ) -> tuple[
     list[CameraInfo],
     list[CameraInfo],
@@ -234,6 +236,11 @@ def load_colmap_reconstruction(
         raise ValueError("max_reproj_error must be positive")
     if min_track_length < 2:
         raise ValueError("min_track_length must be at least 2")
+    if max_camera_distance is not None and (
+        not np.isfinite(max_camera_distance) or float(max_camera_distance) <= 0.0
+    ):
+        raise ValueError("max_camera_distance must be finite and positive")
+
     keep = (reproj_errors <= max_reproj_error) & (track_lengths >= min_track_length)
     n_before = len(points)
     n_removed = n_before - int(keep.sum())
@@ -246,36 +253,59 @@ def load_colmap_reconstruction(
             f"[colmap_loader] Point quality filter: {n_before} → {keep.sum()} points "
             f"(removed {n_removed}: reproj_error>{max_reproj_error}px or track_len<{min_track_length})"
         )
-
-    # Spatial proximity filter: remove points far from any camera.
-    # COLMAP local coordinates are NOT metric — we use the max inter-camera
-    # distance (scene diameter) as an adaptive threshold.  No legitimate scene
-    # point should be farther from all cameras than the cameras are from each
-    # other, so this is a physically conservative bound.
-    from scipy.spatial import cKDTree
-
-    cam_positions = np.array([c.T for c in all_cameras], dtype=np.float64)
-    cam_tree = cKDTree(cam_positions)
-    from scipy.spatial.distance import pdist
-
-    max_inter_cam = float(np.max(pdist(cam_positions)))
-    max_dist = max_inter_cam
-    pt_dists, _ = cam_tree.query(points, k=1)
-    inside = pt_dists <= max_dist
-    n_before_bbox = len(points)
-    n_outside = n_before_bbox - int(inside.sum())
-    if n_outside > 0:
-        points = points[inside]
-        colors = colors[inside]
-        print(
-            f"[colmap_loader] Spatial proximity filter: {n_before_bbox} → {inside.sum()} points "
-            f"(removed {n_outside} farther than {max_dist:.2f} units from nearest camera)"
+    if len(points) == 0:
+        raise ValueError(
+            "COLMAP point quality filter removed every point "
+            f"(initial={n_before}, after_quality=0, "
+            f"max_reproj_error={max_reproj_error}, min_track_length={min_track_length})"
         )
-    else:
-        print(
-            f"[colmap_loader] Spatial proximity filter: all {n_before_bbox} points within "
-            f"{max_dist:.2f} units of a camera (scene diameter)"
+
+    # Spatial proximity filter: remove extreme far-away outliers without
+    # assuming scene depth is smaller than the camera trajectory diameter.
+    if spatial_filter:
+        from scipy.spatial import cKDTree
+
+        from shared.geometry_metrics import (
+            max_pairwise_distance,
+            robust_camera_distance_limit,
         )
+
+        cam_positions = np.array([c.T for c in all_cameras], dtype=np.float64)
+        cam_tree = cKDTree(cam_positions)
+        max_inter_cam = max_pairwise_distance(cam_positions)
+        pt_dists, _ = cam_tree.query(points, k=1)
+        if max_camera_distance is not None:
+            max_dist = float(max_camera_distance)
+        else:
+            max_dist = robust_camera_distance_limit(
+                pt_dists,
+                max_inter_cam,
+                multiplier=1.0,
+            )
+        inside = pt_dists <= max_dist
+        n_before_bbox = len(points)
+        n_outside = n_before_bbox - int(inside.sum())
+        if int(inside.sum()) == 0:
+            raise ValueError(
+                "COLMAP spatial proximity filter removed every point "
+                f"(initial={n_before}, after_quality={n_before_bbox}, after_spatial=0, "
+                f"camera_diameter={max_inter_cam:.4f}, max_dist={max_dist:.4f}, "
+                f"min_pt_dist={float(np.min(pt_dists)):.4f}, "
+                f"median_pt_dist={float(np.median(pt_dists)):.4f})"
+            )
+        if n_outside > 0:
+            points = points[inside]
+            colors = colors[inside]
+            print(
+                f"[colmap_loader] Spatial proximity filter: {n_before_bbox} → {inside.sum()} points "
+                f"(removed {n_outside} farther than {max_dist:.2f} units from nearest camera; "
+                f"camera_diameter={max_inter_cam:.2f})"
+            )
+        else:
+            print(
+                f"[colmap_loader] Spatial proximity filter: all {n_before_bbox} points within "
+                f"{max_dist:.2f} units of a camera (camera_diameter={max_inter_cam:.2f})"
+            )
 
     normals = np.zeros_like(points)
     point_cloud = PointCloud(points=points, colors=colors, normals=normals)

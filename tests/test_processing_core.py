@@ -141,6 +141,8 @@ def test_tiling_geojson_and_render_preserve_geospatial_metadata(tmp_path):
     )
     assert len(tiles) == 6
     assert metadata["tiles_written"] == 6
+    assert metadata["effective_min_overlap_x"] == 128
+    assert metadata["effective_min_overlap_y"] == 124
     assert all(Path(tile["path"]).is_file() for tile in tiles)
 
     detection = _detection(100, 100, 0.8)

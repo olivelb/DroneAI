@@ -7,12 +7,13 @@ rendering.  No PyTorch or gsplat dependency.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 from typing import TypedDict
 
 import cupy as cp
 import numpy as np
 
-from .gaussian_model import GaussianModel
+from .gaussian_model import GaussianModel, slice_and_activate_raw_attributes
 from .cuda_rasterizer import rasterize_ortho as _cuda_rasterize_ortho
 
 
@@ -85,6 +86,48 @@ def make_ortho_proj(
 #  Rendering entry point
 # ---------------------------------------------------------------------------
 
+def extract_model_render_attributes(
+    model: object,
+    indices: cp.ndarray | None = None,
+    *,
+    scaling_modifier: float = 1.0,
+    array_module: object | None = None,
+) -> tuple[cp.ndarray, cp.ndarray, cp.ndarray, cp.ndarray, cp.ndarray, cp.ndarray]:
+    """Extract render-ready attributes, indexing raw buffers before activation."""
+    xp: Any = cp if array_module is None else array_module
+    typed_model: Any = model
+    if hasattr(typed_model, "extract_render_attributes") and array_module is None:
+        return typed_model.extract_render_attributes(  # type: ignore[no-any-return]
+            indices=indices,
+            scaling_modifier=scaling_modifier,
+        )
+    if all(
+        hasattr(typed_model, attr)
+        for attr in ("_xyz", "_rotation", "_scaling", "_opacity", "_features_dc", "_features_rest", "_opacity_sh")
+    ):
+        return slice_and_activate_raw_attributes(
+            typed_model,
+            indices=indices,
+            scaling_modifier=scaling_modifier,
+            array_module=xp,
+        )
+    means = typed_model.positions
+    quats = typed_model.rotations
+    scales = typed_model.scales * scaling_modifier
+    opacities = typed_model.opacity.squeeze(-1)
+    sh_coeffs = typed_model.features
+    opacity_sh = typed_model.opacity_sh
+    if indices is not None:
+        means = means[indices]
+        quats = quats[indices]
+        scales = scales[indices]
+        opacities = opacities[indices]
+        sh_coeffs = sh_coeffs[indices]
+        if opacity_sh.shape[1] > 0:
+            opacity_sh = opacity_sh[indices]
+    return means, quats, scales, opacities, sh_coeffs, opacity_sh
+
+
 def render_ortho(model: GaussianModel, settings: RasterSettings,
                  indices: cp.ndarray | None = None) -> RasterResult:
     """
@@ -97,22 +140,14 @@ def render_ortho(model: GaussianModel, settings: RasterSettings,
 
     Returns dict with 'image' (3, H, W) CuPy, 'depth' (1, H, W) CuPy.
     """
-    means = model.positions
-    quats = model.rotations
-    scales = model.scales * settings.scaling_modifier
-    opacities = model.opacity.squeeze(-1)
-    sh_coeffs = model.features
+    means, quats, scales, opacities, sh_coeffs, opacity_sh = (
+        extract_model_render_attributes(
+            model,
+            indices=indices,
+            scaling_modifier=settings.scaling_modifier,
+        )
+    )
     sh_degree = model.active_sh_degree
-    opacity_sh = model.opacity_sh
-
-    if indices is not None:
-        means = means[indices]
-        quats = quats[indices]
-        scales = scales[indices]
-        opacities = opacities[indices]
-        sh_coeffs = sh_coeffs[indices]
-        if opacity_sh.shape[1] > 0:
-            opacity_sh = opacity_sh[indices]
 
     if settings.viewmatrix is None:
         raise ValueError("RasterSettings.viewmatrix is required")

@@ -8,8 +8,12 @@ from typing import Any
 
 import cv2
 import numpy as np
+from numpy.typing import NDArray
 
-from shared.detection_tile_planning import build_tile_starts as build_tile_starts
+from shared.detection_tile_planning import (
+    build_tile_starts as build_tile_starts,
+    minimum_axis_overlap as minimum_axis_overlap,
+)
 
 
 DetectionRecord = dict[str, Any]
@@ -30,22 +34,33 @@ def polygon_bbox(
     return min(xs), min(ys), max(xs), max(ys)
 
 
+def _point_polygon_sign(
+    points: list[list[float]],
+    point_x: float,
+    point_y: float,
+) -> float | None:
+    if not points or len(points) < 3:
+        return None
+    contour = np.asarray(points, dtype=np.float32).reshape((-1, 1, 2))
+    return float(cv2.pointPolygonTest(contour, (float(point_x), float(point_y)), False))
+
+
 def polygon_contains_point(
     points: list[list[float]],
     point_x: float,
     point_y: float,
 ) -> bool:
-    if not points or len(points) < 3:
-        return False
-    contour = np.asarray(points, dtype=np.float32).reshape((-1, 1, 2))
-    return (
-        cv2.pointPolygonTest(
-            contour,
-            (float(point_x), float(point_y)),
-            False,
-        )
-        >= 0
-    )
+    sign = _point_polygon_sign(points, point_x, point_y)
+    return sign is not None and sign >= 0.0
+
+
+def polygon_strictly_contains_point(
+    points: list[list[float]],
+    point_x: float,
+    point_y: float,
+) -> bool:
+    sign = _point_polygon_sign(points, point_x, point_y)
+    return sign is not None and sign > 0.0
 
 
 def polygon_centroid(
@@ -90,6 +105,65 @@ def bbox_iou(
     return inter_area / union_area if union_area > 0 else 0.0
 
 
+def polygon_intersection_area(
+    left_points: list[list[float]],
+    right_points: list[list[float]],
+) -> float:
+    """Return true overlapping area between two polygons (zero on edge/corner contact)."""
+    if len(left_points) < 3 or len(right_points) < 3:
+        return 0.0
+    lx1, ly1, lx2, ly2 = polygon_bbox(left_points)
+    rx1, ry1, rx2, ry2 = polygon_bbox(right_points)
+    inter_x1 = max(lx1, rx1)
+    inter_y1 = max(ly1, ry1)
+    inter_x2 = min(lx2, rx2)
+    inter_y2 = min(ly2, ry2)
+    if inter_x2 <= inter_x1 or inter_y2 <= inter_y1:
+        return 0.0
+    c_left = np.asarray(left_points, dtype=np.float32).reshape((-1, 1, 2))
+    c_right = np.asarray(right_points, dtype=np.float32).reshape((-1, 1, 2))
+    if cv2.isContourConvex(c_left) and cv2.isContourConvex(c_right):
+        area, _ = cv2.intersectConvexConvex(c_left, c_right)
+        return float(max(0.0, area))
+    span_x = inter_x2 - inter_x1
+    span_y = inter_y2 - inter_y1
+    grid = 256
+    scale_x = (grid - 1) / span_x
+    scale_y = (grid - 1) / span_y
+    left_scaled = np.rint(
+        np.column_stack(
+            (
+                (np.asarray([p[0] for p in left_points], dtype=np.float64) - inter_x1) * scale_x,
+                (np.asarray([p[1] for p in left_points], dtype=np.float64) - inter_y1) * scale_y,
+            )
+        )
+    ).astype(np.int32)
+    right_scaled = np.rint(
+        np.column_stack(
+            (
+                (np.asarray([p[0] for p in right_points], dtype=np.float64) - inter_x1) * scale_x,
+                (np.asarray([p[1] for p in right_points], dtype=np.float64) - inter_y1) * scale_y,
+            )
+        )
+    ).astype(np.int32)
+    mask_left: NDArray[np.uint8] = np.zeros((grid, grid), dtype=np.uint8)
+    mask_right: NDArray[np.uint8] = np.zeros((grid, grid), dtype=np.uint8)
+    cv2.fillPoly(mask_left, [left_scaled], 1)
+    cv2.fillPoly(mask_right, [right_scaled], 1)
+    overlap_pixels = int(np.count_nonzero(mask_left & mask_right))
+    return float(overlap_pixels) * (span_x * span_y) / float(grid * grid)
+
+
+def _bboxes_overlap_positive_area(
+    left_bbox: tuple[float, float, float, float],
+    right_bbox: tuple[float, float, float, float],
+) -> bool:
+    return (
+        min(left_bbox[2], right_bbox[2]) > max(left_bbox[0], right_bbox[0])
+        and min(left_bbox[3], right_bbox[3]) > max(left_bbox[1], right_bbox[1])
+    )
+
+
 def are_duplicate_detections(
     candidate: DetectionRecord,
     kept: DetectionRecord,
@@ -98,25 +172,44 @@ def are_duplicate_detections(
 ) -> bool:
     if candidate.get("class_name") != kept.get("class_name"):
         return False
+    candidate_bbox = candidate.get("_bbox")
+    kept_bbox = kept.get("_bbox")
+    if (
+        candidate_bbox is not None
+        and kept_bbox is not None
+        and not _bboxes_overlap_positive_area(candidate_bbox, kept_bbox)
+    ):
+        return False
     candidate_segment = candidate.get("_segment") or []
     kept_segment = kept.get("_segment") or []
-    candidate_centroid = polygon_centroid(candidate_segment)
-    if candidate_centroid and polygon_contains_point(
-        kept_segment,
-        candidate_centroid[0],
-        candidate_centroid[1],
-    ):
+    inter_area = polygon_intersection_area(candidate_segment, kept_segment)
+    if inter_area <= 0.0:
+        return False
+    area_candidate = float(candidate.get("_area") or polygon_area(candidate_segment))
+    area_kept = float(kept.get("_area") or polygon_area(kept_segment))
+    min_area = min(area_candidate, area_kept)
+    union_area = max(area_candidate + area_kept - inter_area, 1.0e-12)
+    containment = inter_area / max(min_area, 1.0e-12)
+    poly_iou = inter_area / union_area
+    if containment >= 0.85:
         return True
-    if any(
-        polygon_contains_point(kept_segment, point_x, point_y)
-        for point_x, point_y in candidate_segment
+    candidate_centroid = polygon_centroid(candidate_segment)
+    if (
+        containment >= 0.50
+        and candidate_centroid is not None
+        and polygon_strictly_contains_point(
+            kept_segment,
+            candidate_centroid[0],
+            candidate_centroid[1],
+        )
+        and poly_iou >= iou_threshold
     ):
         return True
     delta_x = float(candidate["global_pixel_x"]) - float(kept["global_pixel_x"])
     delta_y = float(candidate["global_pixel_y"]) - float(kept["global_pixel_y"])
     if abs(delta_x) > center_threshold or abs(delta_y) > center_threshold:
         return False
-    return bbox_iou(candidate["_bbox"], kept["_bbox"]) >= iou_threshold
+    return poly_iou >= iou_threshold
 
 
 class _DetectionGrid:
@@ -134,23 +227,18 @@ class _DetectionGrid:
         self,
         bbox: tuple[float, float, float, float],
     ) -> tuple[int, int, int, int] | None:
-        if not all(math.isfinite(value) for value in bbox):
-            return None
-        min_x, min_y, max_x, max_y = bbox
-        min_cell_x = math.floor(min_x / self._cell_size)
-        min_cell_y = math.floor(min_y / self._cell_size)
-        max_cell_x = math.floor(max_x / self._cell_size)
-        max_cell_y = math.floor(max_y / self._cell_size)
-        cell_count = (max_cell_x - min_cell_x + 1) * (
-            max_cell_y - min_cell_y + 1
-        )
+        min_x = math.floor(bbox[0] / self._cell_size)
+        min_y = math.floor(bbox[1] / self._cell_size)
+        max_x = math.floor(bbox[2] / self._cell_size)
+        max_y = math.floor(bbox[3] / self._cell_size)
+        cell_count = (max_x - min_x + 1) * (max_y - min_y + 1)
         if cell_count > self._MAX_CELLS_PER_DETECTION:
             return None
-        return min_cell_x, min_cell_y, max_cell_x, max_cell_y
+        return min_x, min_y, max_x, max_y
 
     @staticmethod
     def _class_key(detection: DetectionRecord) -> str:
-        return str(detection.get("class_name"))
+        return str(detection.get("class_name") or "")
 
     def add(self, detection: DetectionRecord) -> None:
         index = len(self._entries)
@@ -180,6 +268,18 @@ class _DetectionGrid:
         return [self._entries[index] for index in sorted(indices)]
 
 
+def _dedupe_sort_key(item: DetectionRecord) -> tuple[Any, ...]:
+    segment = item.get("segment") or []
+    return (
+        -float(item.get("_area", 0.0)),
+        -float(item.get("confidence", 0.0)),
+        round(float(item.get("global_pixel_x", 0.0)), 4),
+        round(float(item.get("global_pixel_y", 0.0)), 4),
+        str(item.get("class_name") or ""),
+        tuple((round(float(point[0]), 4), round(float(point[1]), 4)) for point in segment),
+    )
+
+
 def dedupe_mission_detections(
     detections: Iterable[DetectionRecord],
     center_threshold: float = 40.0,
@@ -198,14 +298,7 @@ def dedupe_mission_detections(
         prepared.append(enriched)
     kept: list[DetectionRecord] = []
     spatial_index = _DetectionGrid(center_threshold)
-    for detection in sorted(
-        prepared,
-        key=lambda item: (
-            item.get("_area", 0.0),
-            float(item.get("confidence", 0.0)),
-        ),
-        reverse=True,
-    ):
+    for detection in sorted(prepared, key=_dedupe_sort_key):
         if "_bbox" not in detection:
             kept.append(detection)
             continue
