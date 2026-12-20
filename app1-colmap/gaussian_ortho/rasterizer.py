@@ -13,7 +13,7 @@ from typing import TypedDict
 import cupy as cp
 import numpy as np
 
-from .gaussian_model import GaussianModel
+from .gaussian_model import GaussianModel, slice_and_activate_raw_attributes
 from .cuda_rasterizer import rasterize_ortho as _cuda_rasterize_ortho
 
 
@@ -105,34 +105,12 @@ def extract_model_render_attributes(
         hasattr(typed_model, attr)
         for attr in ("_xyz", "_rotation", "_scaling", "_opacity", "_features_dc", "_features_rest", "_opacity_sh")
     ):
-        sh_degree = int(getattr(typed_model, "active_sh_degree", 0) or 0)
-        xyz = typed_model._xyz
-        rotation = typed_model._rotation
-        scaling = typed_model._scaling
-        opacity_raw = typed_model._opacity
-        features_dc = typed_model._features_dc
-        features_rest = typed_model._features_rest
-        opacity_sh = typed_model._opacity_sh
-        if indices is not None:
-            xyz = xyz[indices]
-            rotation = rotation[indices]
-            scaling = scaling[indices]
-            opacity_raw = opacity_raw[indices]
-            features_dc = features_dc[indices]
-            if sh_degree > 0:
-                features_rest = features_rest[indices]
-            if opacity_sh.shape[1] > 0:
-                opacity_sh = opacity_sh[indices]
-        norms = xp.linalg.norm(rotation, axis=-1, keepdims=True)
-        quats = rotation / xp.maximum(norms, 1e-10)
-        scales = xp.exp(scaling) * scaling_modifier
-        opacities = (1.0 / (1.0 + xp.exp(-opacity_raw))).squeeze(-1)
-        sh_coeffs = (
-            xp.concatenate([features_dc, features_rest], axis=1)
-            if sh_degree > 0
-            else features_dc
+        return slice_and_activate_raw_attributes(
+            typed_model,
+            indices=indices,
+            scaling_modifier=scaling_modifier,
+            array_module=xp,
         )
-        return xyz, quats, scales, opacities, sh_coeffs, opacity_sh
     means = typed_model.positions
     quats = typed_model.rotations
     scales = typed_model.scales * scaling_modifier

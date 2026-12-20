@@ -29,6 +29,45 @@ def num_sh_coefficients(degree: int) -> int:
     return (degree + 1) ** 2
 
 
+def slice_and_activate_raw_attributes(
+    model: Any,
+    indices: Any | None = None,
+    *,
+    scaling_modifier: float = 1.0,
+    array_module: Any | None = None,
+) -> tuple[Any, Any, Any, Any, Any, Any]:
+    """Index raw Gaussian buffers before activating scales, quaternions, opacity, and SH."""
+    xp: Any = cp if array_module is None else array_module
+    sh_degree = int(getattr(model, "active_sh_degree", 0) or 0)
+    xyz = model._xyz
+    rotation = model._rotation
+    scaling = model._scaling
+    opacity_raw = model._opacity
+    features_dc = model._features_dc
+    features_rest = model._features_rest
+    opacity_sh = model._opacity_sh
+    if indices is not None:
+        xyz = xyz[indices]
+        rotation = rotation[indices]
+        scaling = scaling[indices]
+        opacity_raw = opacity_raw[indices]
+        features_dc = features_dc[indices]
+        if sh_degree > 0:
+            features_rest = features_rest[indices]
+        if opacity_sh.shape[1] > 0:
+            opacity_sh = opacity_sh[indices]
+    norms = xp.linalg.norm(rotation, axis=-1, keepdims=True)
+    quats = rotation / xp.maximum(norms, 1e-10)
+    scales = xp.exp(scaling) * scaling_modifier
+    opacities = (1.0 / (1.0 + xp.exp(-opacity_raw))).squeeze(-1)
+    sh_coeffs = (
+        xp.concatenate([features_dc, features_rest], axis=1)
+        if sh_degree > 0
+        else features_dc
+    )
+    return xyz, quats, scales, opacities, sh_coeffs, opacity_sh
+
+
 class GaussianModel:
     """Set of 3D Gaussians stored as CuPy GPU arrays (no PyTorch)."""
 
@@ -90,34 +129,12 @@ class GaussianModel:
         scaling_modifier: float = 1.0,
     ) -> tuple[cp.ndarray, cp.ndarray, cp.ndarray, cp.ndarray, cp.ndarray, cp.ndarray]:
         """Slice raw tensors before activating scales, quaternions, opacity, and SH."""
-        xyz = self._xyz
-        rotation = self._rotation
-        scaling = self._scaling
-        opacity_raw = self._opacity
-        features_dc = self._features_dc
-        features_rest = self._features_rest
-        opacity_sh = self._opacity_sh
-        sh_degree = int(self.active_sh_degree or 0)
-        if indices is not None:
-            xyz = xyz[indices]
-            rotation = rotation[indices]
-            scaling = scaling[indices]
-            opacity_raw = opacity_raw[indices]
-            features_dc = features_dc[indices]
-            if sh_degree > 0:
-                features_rest = features_rest[indices]
-            if opacity_sh.shape[1] > 0:
-                opacity_sh = opacity_sh[indices]
-        norms = cp.linalg.norm(rotation, axis=-1, keepdims=True)
-        quats = rotation / cp.maximum(norms, 1e-10)
-        scales = cp.exp(scaling) * scaling_modifier
-        opacities = (1.0 / (1.0 + cp.exp(-opacity_raw))).squeeze(-1)
-        sh_coeffs = (
-            cp.concatenate([features_dc, features_rest], axis=1)
-            if sh_degree > 0
-            else features_dc
+        return slice_and_activate_raw_attributes(
+            self,
+            indices=indices,
+            scaling_modifier=scaling_modifier,
+            array_module=cp,
         )
-        return xyz, quats, scales, opacities, sh_coeffs, opacity_sh
 
     # ------------------------------------------------------------------
     #  Filtering

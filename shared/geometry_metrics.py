@@ -8,8 +8,6 @@ from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy.spatial import ConvexHull, QhullError
-from scipy.spatial.distance import cdist
 
 
 def _as_point_array(points: NDArray[Any] | Sequence[Sequence[float]]) -> NDArray[np.float64]:
@@ -25,6 +23,13 @@ def _blocked_max_distance(
     points: NDArray[np.float64],
     block_size: int,
 ) -> float:
+    cdist_fn: Any = None
+    try:
+        from scipy.spatial.distance import cdist
+    except ImportError:
+        pass
+    else:
+        cdist_fn = cdist
     count = points.shape[0]
     best_sq = -1.0
     for start_a in range(0, count, block_size):
@@ -33,7 +38,11 @@ def _blocked_max_distance(
         for start_b in range(start_a, count, block_size):
             stop_b = min(count, start_b + block_size)
             block_b = points[start_b:stop_b]
-            distances_sq = cdist(block_a, block_b, metric="sqeuclidean")
+            if cdist_fn is not None:
+                distances_sq = cdist_fn(block_a, block_b, metric="sqeuclidean")
+            else:
+                deltas = block_a[:, None, :] - block_b[None, :, :]
+                distances_sq = np.sum(deltas * deltas, axis=-1)
             block_max_sq = float(distances_sq.max())
             if block_max_sq > best_sq:
                 best_sq = block_max_sq
@@ -54,14 +63,19 @@ def max_pairwise_distance(
     if count < 2:
         return 0.0
     if use_convex_hull and count > block_size and array.shape[1] in {2, 3}:
-        centered = array - array[0]
         try:
-            hull = ConvexHull(centered)
-        except QhullError:
+            from scipy.spatial import ConvexHull, QhullError
+        except ImportError:
             pass
         else:
-            if hull.vertices.size >= 2 and hull.vertices.size < int(count * 0.75):
-                array = np.ascontiguousarray(centered[hull.vertices])
+            centered = array - array[0]
+            try:
+                hull = ConvexHull(centered)
+            except QhullError:
+                pass
+            else:
+                if hull.vertices.size >= 2 and hull.vertices.size < int(count * 0.75):
+                    array = np.ascontiguousarray(centered[hull.vertices])
     return _blocked_max_distance(array, block_size)
 
 

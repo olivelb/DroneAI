@@ -465,6 +465,22 @@ class StageExecutionControl:
     def cancelled(self) -> bool:
         return self._cancelled.is_set()
 
+    def _refresh_authoritative_lease(self, run: MissionStageRun, now: datetime) -> bool:
+        provenance = dict(cast(dict[str, Any], run.provenance or {}))
+        if _is_fenced_out(provenance, self.execution_token):
+            return False
+        if self.execution_token is not None:
+            effective_lease = (
+                self.lease_seconds
+                if self.lease_seconds is not None
+                else _execution_lease_seconds(self.interval_seconds)
+            )
+            provenance[EXECUTION_LEASE_UNTIL_KEY] = (
+                now + timedelta(seconds=effective_lease)
+            ).isoformat()
+            cast(Any, run).provenance = provenance
+        return True
+
     def heartbeat(self) -> bool:
         with get_session(organization_id=self.organization_id) as session:
             run = session.query(MissionStageRun).filter(
@@ -481,21 +497,9 @@ class StageExecutionControl:
                 sync_analysis_stage(session, run)
                 return False
             now = datetime.now(UTC)
-            provenance = dict(cast(dict[str, Any], run.provenance or {}))
-            if _is_fenced_out(provenance, self.execution_token):
+            if not self._refresh_authoritative_lease(run, now):
                 return False
-            record = cast(Any, run)
-            if self.execution_token is not None:
-                effective_lease = (
-                    self.lease_seconds
-                    if self.lease_seconds is not None
-                    else _execution_lease_seconds(self.interval_seconds)
-                )
-                provenance[EXECUTION_LEASE_UNTIL_KEY] = (
-                    now + timedelta(seconds=effective_lease)
-                ).isoformat()
-                record.provenance = provenance
-            record.heartbeat_at = now
+            cast(Any, run).heartbeat_at = now
             sync_analysis_stage(session, run)
             return True
 
@@ -508,23 +512,11 @@ class StageExecutionControl:
             ).with_for_update().one()
             if run.status != "running":
                 raise StageExecutionCancelled("Stage stopped before progress update")
-            provenance = dict(cast(dict[str, Any], run.provenance or {}))
-            if _is_fenced_out(provenance, self.execution_token):
+            now = datetime.now(UTC)
+            if not self._refresh_authoritative_lease(run, now):
                 raise StageExecutionCancelled(
                     "Stage execution attempt is no longer authoritative"
                 )
-            now = datetime.now(UTC)
-            record = cast(Any, run)
-            if self.execution_token is not None:
-                effective_lease = (
-                    self.lease_seconds
-                    if self.lease_seconds is not None
-                    else _execution_lease_seconds(self.interval_seconds)
-                )
-                provenance[EXECUTION_LEASE_UNTIL_KEY] = (
-                    now + timedelta(seconds=effective_lease)
-                ).isoformat()
-                record.provenance = provenance
             run.progress = min(99, round(100 * completed / total))
             run.quality_metrics = {
                 **(run.quality_metrics or {}), "tile_count": total, "tiles_completed": completed,
