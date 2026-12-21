@@ -148,6 +148,9 @@ guides for implementation and operational details:
 
 | Topic | Guide |
 |---|---|
+| Short human overview (architecture, profiles, gates, audits) | [`docs/SUMMARY.md`](docs/SUMMARY.md) |
+| Machine-readable LLM context pack (bootstrap + full JSON) | [`docs/llm/index.json`](docs/llm/index.json), [`docs/llm/context.json`](docs/llm/context.json) |
+| December 2026 audit ledger (`AUDIT-2026-12-20-01` / `-02`) | [`docs/audits/2026-12-20-audit-remediation.md`](docs/audits/2026-12-20-audit-remediation.md) |
 | Architecture, event contracts and processing | [`DOCUMENTATION.md`](DOCUMENTATION.md) |
 | Local and distributed installation | [`DEPLOYMENT.md`](DEPLOYMENT.md) |
 | OVHcloud MKS preproduction | [`docs/OVHCLOUD_PREPROD.md`](docs/OVHCLOUD_PREPROD.md) |

@@ -1,0 +1,90 @@
+{
+  "schema_version": 1,
+  "platform_version": "0.1.0",
+  "revision_anchor": "7ba5dda4e08963d11b6ed78afbe4a1964bbe41a8",
+  "generated_from": [
+    "VERSION",
+    "shared/stage_contracts.py",
+    "shared/quality_profiles.py",
+    "shared/facade_process.py",
+    ".github/required-checks.json",
+    "scripts/ci/select_ci_jobs.py",
+    "scripts/ci/cuda_change_scope.py",
+    "tools/typed_api_exclusions.json",
+    "security/unfixed-cve-waivers.json"
+  ],
+  "human_summary": "docs/SUMMARY.md",
+  "full_context": "docs/llm/context.json",
+  "doc_policy": "docs/DOCUMENTATION_POLICY.md",
+  "authority_order": [
+    "executable source contracts, migrations and tests",
+    "current normative documents in docs/README.md",
+    "dated audit and benchmark evidence for the recorded revision",
+    "plans, proposals and historical contracts"
+  ],
+  "project": {
+    "name": "DroneAI",
+    "summary": "Turns drone imagery into metric aerial maps (orthomosaic, DEM, tiles, AI detections) or local-frame HD facade orthophotos using COLMAP, DroneGS 3D Gaussian Splatting and a multi-tenant K3s Mission Studio.",
+    "processes": [
+      "aerial_map",
+      "hd_facade"
+    ],
+    "runtime_dag_version": 2,
+    "stage_order": [
+      "reconstruction",
+      "gaussian_training",
+      "gaussian_filtering",
+      "rasterization",
+      "detection",
+      "gaussian_viewer"
+    ],
+    "non_blocking_stages": [
+      "gaussian_viewer"
+    ],
+    "default_quality_profile": "normal-v3",
+    "quality_profiles": [
+      "fast-v2",
+      "normal-v3",
+      "high-quality-v4"
+    ],
+    "facade_profiles": {
+      "process": "FACADE_HD_V4",
+      "dronegs": "DRONEGS_FACADE_HD_V3"
+    }
+  },
+  "required_checks": [
+    "CI gate",
+    "CUDA validation gate",
+    "CodeQL gate",
+    "GPU qualification gate",
+    "Native viewer gate"
+  ],
+  "latest_audits": [
+    {
+      "id": "AUDIT-2026-12-20-01",
+      "pr": 409,
+      "merge_commit": "6b3a8affcb80185f6c5ec9170c55c16e3efc8d71",
+      "status": "merged",
+      "ledger": "docs/audits/2026-12-20-audit-remediation.md"
+    },
+    {
+      "id": "AUDIT-2026-12-20-02",
+      "pr": 410,
+      "merge_commit": "7ba5dda4e08963d11b6ed78afbe4a1964bbe41a8",
+      "status": "merged",
+      "ledger": "docs/audits/2026-12-20-audit-remediation.md"
+    }
+  ],
+  "key_docs": {
+    "architecture": "DOCUMENTATION.md",
+    "deployment": "DEPLOYMENT.md",
+    "development": "DEVELOPMENT.md",
+    "operations": "docs/OPERATIONS.md",
+    "production_readiness": "docs/PRODUCTION_READINESS.md",
+    "stage_dag_contract": "docs/contracts/versioned-stage-dag-v1.md",
+    "quality_profiles_contract": "docs/contracts/quality-profiles-v3.md",
+    "rls_contract": "docs/contracts/postgres-tenant-rls-v1.md",
+    "audit_ledger": "docs/audits/2026-12-20-audit-remediation.md",
+    "doc_index": "docs/README.md"
+  }
+}

@@ -8,3 +8,6 @@
   repository. They do not have the required pull-request write permission.
 - Keep required branch protections and CI gates enabled; do not bypass them to
   compensate for missing connector permissions.
+- When orienting on repository architecture, contracts, CI scopes or audit
+  status, read `docs/llm/index.json` first (and `docs/llm/context.json` when
+  full detail is needed) before scanning the full Markdown corpus.

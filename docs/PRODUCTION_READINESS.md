@@ -1,6 +1,6 @@
 # DroneAI production readiness
 
-Last structurally verified: 2026-12-20 (Fable 6.3 audit remediation: DAI-23, DAI-24, DAI-01, DAI-21, DAI-07, DAI-22, DAI-08, DAI-16, DAI-10, DAI-25)
+Last structurally verified: 2026-12-20 ([AUDIT-2026-12-20-01 / AUDIT-2026-12-20-02](audits/2026-12-20-audit-remediation.md), PRs #409–#410)
 
 
 This date records repository-level control-plane, migration, security and

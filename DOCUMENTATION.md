@@ -85,8 +85,11 @@ Key responsibilities are grouped rather than duplicated in workers:
   `kafka_reliability.py`;
 - product configuration: `pipeline_params.py`, `dronegs_profile.py`,
   `facade_process.py`, `validation.py`;
-- geometry and controls: `geo_alignment.py`, `projected_crs.py`,
-  `rtk_refinement.py`, `gcp_control.py`, `facade_selection.py`;
+- geometry and controls: `geo_alignment.py`, `geometry_metrics.py`,
+  `camera_projection.py`, `projected_crs.py`, `rtk_refinement.py`,
+  `gcp_control.py`, `facade_selection.py`;
+- detection planning and stage execution: `detection_tile_planning.py`,
+  `detection_geometry.py`, `detection_sharding.py`, `stage_execution.py`;
 - published assets and provenance: `geospatial_assets.py`,
   `product_manifest.py`.
 
@@ -1124,6 +1127,7 @@ The GS pipeline is implemented as a Python package at `app1-colmap/gaussian_orth
 | `gaussian_model.py` | Gaussian model with opacity-SH-v1 and PLY I/O; no full FAGK scale/rotation |
 | `camera_footprint.py` | Calibrated projected-ground visibility and native JPEG crop planning |
 | `cuda_rasterizer.py` | CuPy CUDA rasteriser for orthographic Gaussian splatting |
+| `ortho_grid.py` | NW-anchored orthographic grid snapping and conservative culling margins |
 | `ortho_renderer.py` | Orthographic camera setup, auto-adaptive chunked rendering (chunk_size based on available VRAM), height map extraction |
 | `colmap_loader.py` | COLMAP binary/pycolmap loader, Sim3 transform utilities |
 | `scene_info.py` | Scene metadata (cameras, point cloud, bounds, radius) |
