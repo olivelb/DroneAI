@@ -100,7 +100,7 @@ allowed in operator-facing validation messages. The service-core ratchet covers 
 there is no app3 service or Kafka compute composition to maintain. Stable
 contracts, runtime boundaries, artifact helpers, mission coordination and
 every COLMAP stage pass strict mypy checks. The same strict contract covers
-all 70 tracked Python modules at the root of `shared/`, including SQLAlchemy,
+all tracked Python modules at the root of `shared/` (currently 80 modules), including SQLAlchemy,
 transactional control-plane inbox/outbox and S3 boundaries. Dynamic ORM and
 client behavior remains behind explicit session and storage protocols; imports
 are skipped so third-party stubs cannot silently weaken the local contracts.
@@ -472,3 +472,14 @@ Frontend production startup requires `DRONEAI_PUBLIC_API_URL`; `npm run build`
 generates standalone output and the PlayCanvas file-hash manifest. `npm start`
 copies the static/public assets into that output and starts its Node server.
 The API typing-scope guard in `make docs-check` rejects newly omitted modules.
+
+## December 2026 audit remediation
+
+See [the December 2026 audit ledger](docs/audits/2026-12-20-audit-remediation.md)
+for `AUDIT-2026-12-20-01` (PR #409) and `AUDIT-2026-12-20-02` (PR #410),
+including the verified `OPT-01`–`OPT-05` benchmarks and open/deferred items.
+CI separates `api_container` and `ia_container` build scopes, runs
+`.github/workflows/cve-waiver-check.yml` weekly with `--warn-within-days 14`,
+and enforces sync on [`docs/SUMMARY.md`](docs/SUMMARY.md),
+[`docs/llm/index.json`](docs/llm/index.json) and
+[`docs/llm/context.json`](docs/llm/context.json) inside `make docs-check`.

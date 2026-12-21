@@ -8,6 +8,8 @@ implemented system as it exists now.
 
 | Area | Source of truth |
 |---|---|
+| Short human overview (1-page system brief) | [`SUMMARY.md`](SUMMARY.md) |
+| LLM JSON bootstrap and full machine-readable context | [`llm/index.json`](llm/index.json), [`llm/context.json`](llm/context.json) |
 | Documentation authority and maintenance policy | [`DOCUMENTATION_POLICY.md`](DOCUMENTATION_POLICY.md) |
 | System architecture, events, states and artifacts | [`../DOCUMENTATION.md`](../DOCUMENTATION.md) |
 | Installation and distributed deployment | [`../DEPLOYMENT.md`](../DEPLOYMENT.md) |
@@ -54,8 +56,11 @@ They must not override the current documents or executable contracts above.
 
 ## Cleanup status
 
-The [2026-08-29 audit verification](audits/2026-08-29-audit-verification.md)
-records the current remediation disposition. The [2026-08-28 cleanup record](audits/2026-08-28-current-production-cleanup.md)
+The [December 2026 audit remediation ledger](audits/2026-12-20-audit-remediation.md)
+records `AUDIT-2026-12-20-01` (PR #409), `AUDIT-2026-12-20-02` (PR #410) and
+open/deferred items. The [2026-08-29 audit verification](audits/2026-08-29-audit-verification.md)
+records the earlier structural verification baseline, and the
+[2026-08-28 cleanup record](audits/2026-08-28-current-production-cleanup.md)
 distinguishes completed removals from pending structural work.
 
 ## Historical evidence

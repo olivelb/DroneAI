@@ -1,0 +1,776 @@
+{
+  "meta": {
+    "schema_version": 1,
+    "platform_version": "0.1.0",
+    "revision_anchor": "7ba5dda4e08963d11b6ed78afbe4a1964bbe41a8",
+    "authority_order": [
+      "executable source contracts, migrations and tests",
+      "current normative documents in docs/README.md",
+      "dated audit and benchmark evidence for the recorded revision",
+      "plans, proposals and historical contracts"
+    ],
+    "corpus_stats": {
+      "all_markdown_files_excl_fixtures": 207,
+      "core_non_benchmark_markdown_files": 94,
+      "shared_root_python_modules": 80,
+      "gaussian_ortho_python_modules": 30,
+      "active_cve_waivers": 22
+    },
+    "gh_cli_rule": "Run all GitHub operations through authenticated gh CLI in Ubuntu WSL; do not bypass required CI gates or branch protections."
+  },
+  "architecture": {
+    "overview": "Turns drone imagery into metric aerial maps (orthomosaic, DEM, tiles, AI detections) or local-frame HD facade orthophotos using COLMAP, DroneGS 3D Gaussian Splatting and a multi-tenant K3s Mission Studio.",
+    "processes": {
+      "aerial_map": "Metric CRS alignment via GNSS/RTK and optional surveyed GCPs, followed by tiling and optional YOLO/SAM3 detection.",
+      "hd_facade": "Coverage-first Caspar reconstruction in a local metric wall frame without absolute RTK/GCP/gravity fit or aerial detection."
+    },
+    "services": [
+      {
+        "path": "app1-colmap/",
+        "language": "Python",
+        "role": "COLMAP reconstruction, Sim3 alignment, ortho/DEM generation"
+      },
+      {
+        "path": "app1-colmap/gaussian_ortho/",
+        "language": "Python",
+        "role": "Orthomosaic pipeline (filtering, NW-snapped grid, chunked/memmap rendering, GeoTIFF)"
+      },
+      {
+        "path": "app1-colmap/dronegs/",
+        "language": "C++23/CUDA",
+        "role": "Native Gaussian Splatting trainer, portable build and LPIPS tool"
+      },
+      {
+        "path": "app1-colmap/gaussian_tiles/",
+        "language": "Python",
+        "role": "GSTile V4 LOD producer and pack builder"
+      },
+      {
+        "path": "app2-ia/",
+        "language": "Python",
+        "role": "Bounded one-shot detection and sharded YOLO/SAM3 receipt executor"
+      },
+      {
+        "path": "app4-dashboard/api/",
+        "language": "Python (FastAPI)",
+        "role": "Control plane, RLS-scoped REST API, stage orchestrator, WebSocket hub"
+      },
+      {
+        "path": "app4-dashboard/frontend/",
+        "language": "TypeScript (Next.js)",
+        "role": "Mission Studio, geospatial workspace and PlayCanvas viewer"
+      },
+      {
+        "path": "native-viewer/",
+        "language": "C++",
+        "role": "Windows native GSTile viewer with single-flight pack cache"
+      },
+      {
+        "path": "shared/",
+        "language": "Python",
+        "role": "Cross-service contracts, execution leases, geometry, S3, DB and events"
+      }
+    ],
+    "retired_paths": [
+      "app3-processing (no runtime source remains; detection runs in bounded app2-ia Stage Jobs)"
+    ],
+    "workspace_modes": {
+      "test_services": "compose.test.yaml (HTTP/control-plane deps only, no compute)",
+      "distributed_k3s": "./deploy.sh distributed --stage-jobs <7-to-40-char-git-sha>",
+      "multi_node_cloud": "Per-pod ephemeral-workspace (emptyDir sizeLimit 100Gi) replacing RWO cloud-workspace PVC",
+      "local_runner": "./tools/run_local_pipeline.sh (infra-free scientific diagnostics)"
+    }
+  },
+  "contracts": {
+    "stage_dag": {
+      "version": 2,
+      "stage_order": [
+        "reconstruction",
+        "gaussian_training",
+        "gaussian_filtering",
+        "rasterization",
+        "detection",
+        "gaussian_viewer"
+      ],
+      "non_blocking_stages": [
+        "gaussian_viewer"
+      ],
+      "dependencies": {
+        "reconstruction": [],
+        "gaussian_training": [
+          "reconstruction"
+        ],
+        "gaussian_filtering": [
+          "gaussian_training"
+        ],
+        "rasterization": [
+          "gaussian_filtering"
+        ],
+        "detection": [
+          "rasterization"
+        ],
+        "gaussian_viewer": [
+          "gaussian_filtering"
+        ]
+      },
+      "artifact_kinds": {
+        "reconstruction": "reconstruction_workspace",
+        "gaussian_training": "gaussian_training_workspace",
+        "gaussian_filtering": "gaussian_filtering_workspace",
+        "rasterization": "raster_product_workspace",
+        "detection": "detection_workspace",
+        "gaussian_viewer": "gaussian_viewer_bundle"
+      },
+      "default_resource_classes": {
+        "reconstruction": "gpu-geometry",
+        "gaussian_training": "gpu-high-memory",
+        "gaussian_filtering": "gpu-high-memory",
+        "rasterization": "gpu-standard",
+        "detection": "gpu-standard",
+        "gaussian_viewer": "cpu-high-memory"
+      },
+      "resource_classes": {
+        "cpu-standard": {
+          "cpu_request": "2",
+          "cpu_limit": "8",
+          "memory_request": "4Gi",
+          "memory_limit": "16Gi",
+          "ephemeral_storage_request": "10Gi",
+          "ephemeral_storage_limit": "50Gi",
+          "gpu_count": 0,
+          "minimum_vram_gib": 0
+        },
+        "cpu-high-memory": {
+          "cpu_request": "4",
+          "cpu_limit": "12",
+          "memory_request": "16Gi",
+          "memory_limit": "64Gi",
+          "ephemeral_storage_request": "40Gi",
+          "ephemeral_storage_limit": "200Gi",
+          "gpu_count": 0,
+          "minimum_vram_gib": 0
+        },
+        "gpu-standard": {
+          "cpu_request": "2",
+          "cpu_limit": "8",
+          "memory_request": "8Gi",
+          "memory_limit": "24Gi",
+          "ephemeral_storage_request": "20Gi",
+          "ephemeral_storage_limit": "60Gi",
+          "gpu_count": 1,
+          "minimum_vram_gib": 8
+        },
+        "gpu-geometry": {
+          "cpu_request": "4",
+          "cpu_limit": "12",
+          "memory_request": "16Gi",
+          "memory_limit": "32Gi",
+          "ephemeral_storage_request": "40Gi",
+          "ephemeral_storage_limit": "120Gi",
+          "gpu_count": 1,
+          "minimum_vram_gib": 12
+        },
+        "gpu-high-memory": {
+          "cpu_request": "4",
+          "cpu_limit": "12",
+          "memory_request": "24Gi",
+          "memory_limit": "64Gi",
+          "ephemeral_storage_request": "40Gi",
+          "ephemeral_storage_limit": "120Gi",
+          "gpu_count": 1,
+          "minimum_vram_gib": 24
+        }
+      },
+      "raster_high_memory_gaussian_threshold": 3000000,
+      "sam3_minimum_vram_gib": 12
+    },
+    "quality_profiles": {
+      "default_profile_id": "normal-v3",
+      "profiles": [
+        {
+          "profile_id": "fast-v2",
+          "name": "Fast",
+          "description": "Qualified projected initialization with exact capacity growth.",
+          "parameters": {
+            "feature_max_image_size": "1600",
+            "feature_max_num_features": "2048",
+            "mvs_max_image_size": "1600",
+            "gs_iterations": "7500",
+            "gs_checkpoint_every": "7500",
+            "gs_data_factor": "8",
+            "gs_max_width": "1600",
+            "gs_cap_max": "1500000",
+            "gs_capacity_mode": "fixed",
+            "gs_capacity_floor": "1500000",
+            "gs_target_gaussian_spacing_pixels": "0.0",
+            "gs_resident_partitioning": false,
+            "gs_initial_scale_policy": "projected-knn",
+            "gs_initial_max_projected_sigma_pixels": "8.0",
+            "gs_maximum_scale_growth_factor": "54.59815",
+            "gs_capacity_targeted_growth": true,
+            "gs_production_profile": "fast-v2"
+          }
+        },
+        {
+          "profile_id": "normal-v3",
+          "name": "Normal",
+          "description": "Qualified 8 GiB profile using geographic resident buffers and streamed cores.",
+          "parameters": {
+            "feature_max_image_size": "2400",
+            "feature_max_num_features": "4096",
+            "mvs_max_image_size": "2400",
+            "gs_iterations": "15000",
+            "gs_checkpoint_every": "7500",
+            "gs_data_factor": "4",
+            "gs_max_width": "2400",
+            "gs_cap_max": "8000000",
+            "gs_capacity_mode": "adaptive",
+            "gs_capacity_floor": "3000000",
+            "gs_target_gaussian_spacing_pixels": "8.0",
+            "gs_resident_partitioning": true,
+            "gs_initial_scale_policy": "local-knn",
+            "gs_initial_max_projected_sigma_pixels": "2.0",
+            "gs_maximum_scale_growth_factor": "54.59815",
+            "gs_capacity_targeted_growth": false,
+            "gs_production_profile": "normal-v3"
+          }
+        },
+        {
+          "profile_id": "high-quality-v4",
+          "name": "High Quality",
+          "description": "Qualified 30k profile with 6 M resident blocks and projected initialization.",
+          "parameters": {
+            "feature_max_image_size": "4096",
+            "feature_max_num_features": "16384",
+            "mvs_max_image_size": "4096",
+            "gs_iterations": "30000",
+            "gs_checkpoint_every": "10000",
+            "gs_data_factor": "1",
+            "gs_max_width": "4096",
+            "gs_cap_max": "6000000",
+            "gs_capacity_mode": "adaptive",
+            "gs_capacity_floor": "5000000",
+            "gs_target_gaussian_spacing_pixels": "3.6",
+            "gs_resident_partitioning": true,
+            "gs_initial_scale_policy": "projected-knn",
+            "gs_initial_max_projected_sigma_pixels": "8.0",
+            "gs_maximum_scale_growth_factor": "54.59815",
+            "gs_capacity_targeted_growth": true,
+            "gs_production_profile": "high-quality-v4"
+          }
+        }
+      ],
+      "facade_process_profile_id": "FACADE_HD_V4",
+      "facade_dronegs_profile_id": "DRONEGS_FACADE_HD_V3",
+      "gstile_production_defaults": {
+        "rendering": "merged",
+        "ram_cache_mib": 1536,
+        "lod": "adaptive V4",
+        "pack_size_mib": 2,
+        "pack_preparation_workers": 2
+      }
+    },
+    "algorithms_and_geometry": {
+      "camera_distance_limit": "robust_camera_distance_limit decouples scene depth from camera trajectory diameter; raises explicit per-filter diagnostics on empty clouds (shared/geometry_metrics.py).",
+      "pairwise_distance": "max_pairwise_distance uses ConvexHull + 512x512 blocked scipy cdist(sqeuclidean) with lazy scipy import and NumPy fallback when scipy is absent (shared/geometry_metrics.py).",
+      "ortho_grid": "Single NW-anchored snap_ortho_grid shared across single-tile, chunked, mosaic and GeoTIFF outputs; conservative_culling_margin_world accounts for Mip eps2d variance and ceil pixel radius (ortho_grid.py).",
+      "opacity_sh": "Logit-space opacity filtering honors opacity_sh (exact direction or sphere upper bound); ply_stream.py refits optical depth via Fibonacci-sphere integration reusing evaluate_sh_basis_direction.",
+      "subset_before_activation": "Slices raw Gaussian attributes before SH/opacity/scale activation (slice_and_activate_raw_attributes), reducing RAM and runtime sharply on sparse subsets.",
+      "memmap_mosaic": "Default mosaic_memmap_pixel_threshold is 16,000,000 pixels, avoiding temp leaks and cutting Python RAM 2.31x on 2048x2048 2x2 mosaics.",
+      "gstile_tiler": "Bit-exact singleton copy with finiteness checks and scale-invariant covariance floor max(1e-18, 1e-12 * trace) for merged groups.",
+      "geo_alignment": "Sim3 SVD rank/collinearity check (s[1]/s[0] <= 1e-6) on source and target sets; records conditioning_ratio and near_collinear while keeping coplanar non-collinear sets valid.",
+      "gcp_control": "3-view pairwise consensus (ambiguous_three_view_observations), pairwise seeding for n >= 4 and post-weighting reprojection check.",
+      "detection_tiling": "resolve_detection_tiling preserves numeric 0 and '0'; schema-v1 target-overlap shard plans preserved while exposing effective_min_overlap_x and effective_min_overlap_y.",
+      "detection_geometry": "True polygon intersection area (cv2.intersectConvexConvex or 256x256 concave mask), strict interior centroid test (_point_polygon_sign), zero-area contact rejection and deterministic sort key.",
+      "camera_projection": "FULL_OPENCV applies relative denominator guard and finiteness checks returning None to skip only singular views.",
+      "knn_filter": "_knn_excluding_self is bounded to min(16, N - 1), duplicate-safe and chunked, skipping N < 2."
+    },
+    "api_and_security": {
+      "tenant_isolation": "Organization-scoped authentication, S3 prefix isolation and PostgreSQL RLS with separate API/control/stage roles. OIDC federation and self-service signup are outside current scope.",
+      "execution_lease_fencing": "Single-owner execution_token / execution_generation / execution_lease_until stored in run.provenance (no Alembic migration), refreshed by heartbeat() and report_progress(); early exit before handler when not context.authoritative_claim.",
+      "terminal_state_fencing": "stage_orchestrator guards queued status, job_name and dispatch_attempts under row lock; ignores non-active statuses; cleanup records job_cleanup_confirmed_at without downgrading succeeded runs.",
+      "legacy_work_drive_isolation": "_reconcile_reservation_snapshot isolates manifest/volume resolution per row so missing legacy drives fail cleanly per row without blocking other missions.",
+      "upload_cleanup": "Deletes owned objects on 422 validation failure; abort_record checks object_identity ownership and blocks quota release (502) until S3 deletion succeeds.",
+      "websocket_ordering": "Releases quota on BaseException incl. CancelledError; accepting -> replaying -> ready states with sequence dedup, last_sent_seq tracking, remember_sequenced, bounded queue (DRONEAI_WS_PENDING_QUEUE_SIZE=512, close 1008) and per-socket send_lock.",
+      "control_loop_shutdown": "stop() returns surviving thread names; start_control_loops() refuses duplicate startup while prior threads live; _run_elected_loops releases leadership and raises for clean pod restart.",
+      "gaussian_viewer_api": "Releases SQL session before manifest fetch and presigning, captures expiresAt before signing the first URL, supports optional artifact_id query pinning.",
+      "native_viewer_cache": "Single-flight loader rejects null outputs and wraps cache insertion in try/catch to avoid poisoning cachedBytes or deadlocking waiters.",
+      "network_policy_note": "Portable K8s NetworkPolicy leaves HTTPS 443 destination-agnostic; absent Stage Job service-account token is the API authorization boundary.",
+      "typed_api_exclusions": [
+        "app4-dashboard/api/main.py",
+        "app4-dashboard/api/routers/__init__.py",
+        "app4-dashboard/api/routers/mission_gaussians.py"
+      ],
+      "cve_waiver_policy": {
+        "registry": "security/unfixed-cve-waivers.json",
+        "active_waivers": 22,
+        "warn_within_days": 14,
+        "weekly_workflow": ".github/workflows/cve-waiver-check.yml"
+      }
+    }
+  },
+  "ci_and_quality_gates": {
+    "required_checks": [
+      "CI gate",
+      "CUDA validation gate",
+      "CodeQL gate",
+      "GPU qualification gate",
+      "Native viewer gate"
+    ],
+    "scopes": [
+      "python",
+      "duplication",
+      "docs",
+      "dronegs",
+      "migrations",
+      "integration",
+      "frontend",
+      "frontend_container",
+      "api_container",
+      "ia_container",
+      "containers",
+      "helm",
+      "infra"
+    ],
+    "control_paths": [
+      ".github/workflows/ci.yml",
+      "scripts/ci/changed_paths.py",
+      "scripts/ci/check_selected_jobs.py",
+      "scripts/ci/select_ci_jobs.py"
+    ],
+    "cuda_build_prefixes": [
+      "app1-colmap/Dockerfile",
+      "app1-colmap/dronegs/",
+      "app1-colmap/colmap-local/",
+      "app1-colmap/colmap-deps/",
+      "app1-colmap/ceres-solver/",
+      "requirements/colmap.",
+      "requirements/local-gaussian.",
+      "scripts/build/"
+    ],
+    "cuda_build_inputs": [
+      ".dockerignore",
+      ".github/workflows/cuda-containers.yml",
+      "LICENSE",
+      "THIRD_PARTY_NOTICES.md",
+      "build_and_deploy.sh",
+      "docs/dronegs/GPL_COMPONENTS.md",
+      "scripts/ci/changed_paths.py",
+      "scripts/ci/cuda_change_scope.py",
+      "scripts/ci/select_cuda_builds.py",
+      "scripts/ci/validate_cuda_containers.sh",
+      "setup.sh",
+      "setup_deps.sh"
+    ],
+    "gpu_validation_inputs": [
+      ".github/workflows/dronegs-gpu-qualification.yml",
+      "scripts/ci/changed_paths.py",
+      "scripts/ci/cuda_change_scope.py",
+      "scripts/ci/select_gpu_validation.py",
+      "scripts/ci/validate_cuda_containers.sh"
+    ],
+    "docs_only_scope": "docs/** and *.md select docs only; tools/check_documentation_contracts.py and tests/test_documentation_contracts.py select docs, python and duplication.",
+    "workflows": [
+      "ci.yml",
+      "codeql.yml",
+      "cuda-containers.yml",
+      "cve-waiver-check.yml",
+      "dronegs-gpu-qualification.yml",
+      "native-viewer-windows.yml",
+      "platform-release-contract.yml",
+      "promote-images.yml"
+    ],
+    "make_targets": [
+      "static",
+      "compile",
+      "lint",
+      "worker-lint",
+      "service-core-lint",
+      "shared-lint",
+      "typecheck",
+      "scripts-check",
+      "docs-check",
+      "workflows-check",
+      "audit",
+      "test",
+      "integration-test",
+      "coverage",
+      "frontend-check",
+      "frontend-e2e"
+    ],
+    "duplication_gate": "jscpd shared app1-colmap app2-ia app4-dashboard/api tools --format python --config .jscpd.json (threshold 0, minLines 6, minTokens 60)",
+    "coverage_floor_percent": 60,
+    "mccabe_ceilings": {
+      "colmap_worker": 15,
+      "shared": 18
+    },
+    "test_command": "pytest -m \"not gpu and not integration\""
+  },
+  "env_vars": {
+    "core_shared_config": [
+      "DATABASE_URL",
+      "DRONEAI_ENV",
+      "KAFKA_BROKER",
+      "S3_ACCESS_KEY",
+      "S3_BUCKET",
+      "S3_ENDPOINT",
+      "S3_PUBLIC_ENDPOINT",
+      "S3_REGION",
+      "S3_SECRET_KEY",
+      "TOPIC_DEAD_LETTER",
+      "WORKSPACE_DIR"
+    ],
+    "stage_execution": [
+      "DRONEAI_MISSION_ID",
+      "DRONEAI_ORGANIZATION_ID",
+      "DRONEAI_OWNER_SUBJECT",
+      "DRONEAI_STAGE_EXECUTION_LEASE_SECONDS",
+      "DRONEAI_STAGE_HEARTBEAT_SECONDS",
+      "DRONEAI_STAGE_RLS_REQUIRED",
+      "DRONEAI_STAGE_RUN_ID",
+      "DRONEAI_VOL_ID",
+      "DRONEAI_WORKSPACE_PREFIX"
+    ],
+    "storage_and_realtime": [
+      "S3_CAS_MULTIPART_MAX_ATTEMPTS",
+      "S3_CAS_MULTIPART_PART_BYTES",
+      "S3_DELETE_MAX_ATTEMPTS",
+      "DRONEAI_WS_PENDING_QUEUE_SIZE",
+      "DRONEAI_PUBLIC_API_URL",
+      "POD_NAME"
+    ]
+  },
+  "audits": {
+    "ledger": "docs/audits/2026-12-20-audit-remediation.md",
+    "history_note": "Original PR #409 commit messages and branch name remain untouched in git history to avoid rewriting shared main history; tracked docs and PR #409 GitHub metadata use canonical audit IDs.",
+    "completed": [
+      {
+        "id": "AUDIT-2026-12-20-01",
+        "pr": 409,
+        "baseline": "7725d42ab8a36c37dc322318080bbe085aefde2b",
+        "merge_commit": "6b3a8affcb80185f6c5ec9170c55c16e3efc8d71",
+        "merged_at": "2026-12-20T03:55:16Z",
+        "findings": [
+          "DAI-23",
+          "DAI-24",
+          "DAI-01",
+          "DAI-21",
+          "DAI-07",
+          "DAI-22",
+          "DAI-08",
+          "DAI-16",
+          "DAI-10",
+          "DAI-25",
+          "DAI-18"
+        ]
+      },
+      {
+        "id": "AUDIT-2026-12-20-02",
+        "pr": 410,
+        "baseline": "6b3a8affcb80185f6c5ec9170c55c16e3efc8d71",
+        "merge_commit": "7ba5dda4e08963d11b6ed78afbe4a1964bbe41a8",
+        "merged_at": "2026-12-20T11:13:34Z",
+        "findings": [
+          "DAI-40",
+          "DAI-26",
+          "DAI-31",
+          "DAI-34",
+          "DAI-27",
+          "DAI-28",
+          "DAI-29",
+          "DAI-30",
+          "DAI-32",
+          "DAI-35",
+          "DAI-36",
+          "DAI-37",
+          "DAI-22-residual",
+          "DAI-38",
+          "DAI-39"
+        ],
+        "optimizations": [
+          {
+            "id": "OPT-01",
+            "area": "GSTile tiler",
+            "summary": "17k->16k: 88.97->18.94 ms (4.70x, 35.9->10.4 MiB); 24.5k: 1.32x; 32.7k: 1.04x; singletons exact"
+          },
+          {
+            "id": "OPT-02",
+            "area": "SH3 + opacity_sh (200k)",
+            "summary": "nadir 90.31->15.93 ms (5.67x), oblique 92.05->17.23 ms (5.34x), 55.7->41.2 MiB, max diff <= 2.38e-7"
+          },
+          {
+            "id": "OPT-03",
+            "area": "Subset-before-activation (500k SH3)",
+            "summary": "1%: 30.69->0.63 ms (48.6x, 108->2.5 MiB); 10%: 6.22x (121->25 MiB); 100%: 1.01x; diff 0.00"
+          },
+          {
+            "id": "OPT-04",
+            "area": "max_pairwise_distance (5k)",
+            "summary": "vol 23.04x, plane 1.72x, sphere 1.11x, RAM 95.3->0.24-4.67 MiB, diff 0.00"
+          },
+          {
+            "id": "OPT-05",
+            "area": "Memmap mosaic (2048x2048 2x2)",
+            "summary": "172.9->259.9 ms, Python RAM 140.9->60.9 MiB (2.31x lower), exact, 0 temp leaks"
+          }
+        ]
+      }
+    ],
+    "earlier_anchors": [
+      "docs/audits/2026-08-29-audit-verification.md",
+      "docs/audits/2026-08-28-current-production-cleanup.md",
+      "docs/audit-2026-09-05.md"
+    ],
+    "open_and_deferred": [
+      {
+        "id": "DAI-04",
+        "priority": "P1",
+        "status": "deferred",
+        "summary": "OVH Object Storage IAM scoping per organization (infra/ovh/preprod/managed-services.tf)"
+      },
+      {
+        "id": "DAI-13",
+        "priority": "P2",
+        "status": "waived",
+        "summary": "accelerate==1.14.0 (PYSEC-2026-3804 / CVE-2026-69112), awaiting upstream fix"
+      },
+      {
+        "id": "DAI-17",
+        "priority": "P2",
+        "status": "deferred",
+        "summary": "Periodic logical-quota vs physical-S3 reconciliation"
+      },
+      {
+        "id": "DAI-20",
+        "priority": "P2",
+        "status": "deferred",
+        "summary": "Attach Windows native viewer qualification artifact to releases"
+      },
+      {
+        "id": "DAI-33",
+        "priority": "P2",
+        "status": "deferred",
+        "summary": "app1-colmap/dronegs/cuda/rasterization.cu (dedicated CUDA/GPU PR)"
+      },
+      {
+        "id": "DAI-12",
+        "priority": "P3",
+        "status": "deferred",
+        "summary": "Promote strict CSP from report-only to enforcing"
+      },
+      {
+        "id": "OPT-06",
+        "priority": "P3",
+        "status": "deferred",
+        "summary": "Batched viewer URL presigning pending real first-frame latency data"
+      }
+    ]
+  },
+  "doc_catalog": [
+    {
+      "path": "README.md",
+      "category": "overview",
+      "role": "Top-level project README and quick entry points"
+    },
+    {
+      "path": "AGENTS.md",
+      "category": "agent",
+      "role": "Mandatory repository rules (gh CLI in WSL, LLM bootstrap)"
+    },
+    {
+      "path": "docs/SUMMARY.md",
+      "category": "overview",
+      "role": "Short human executive summary (1 page)"
+    },
+    {
+      "path": "docs/README.md",
+      "category": "overview",
+      "role": "Master documentation index separating current docs from history"
+    },
+    {
+      "path": "docs/DOCUMENTATION_POLICY.md",
+      "category": "policy",
+      "role": "Authority order and documentation maintenance rules"
+    },
+    {
+      "path": "DOCUMENTATION.md",
+      "category": "architecture",
+      "role": "Full architecture, event contracts, shared/ and gaussian_ortho/ guides"
+    },
+    {
+      "path": "DEPLOYMENT.md",
+      "category": "deployment",
+      "role": "Single-node K3s/Helm and distributed deployment guide"
+    },
+    {
+      "path": "CLOUD_DEPLOYMENT_OVHCLOUD_K3S.md",
+      "category": "deployment",
+      "role": "Generic self-managed K3s cloud guide and ephemeral-workspace migration"
+    },
+    {
+      "path": "docs/OVHCLOUD_PREPROD.md",
+      "category": "deployment",
+      "role": "OVHcloud MKS realistic preproduction runbook"
+    },
+    {
+      "path": "docs/OPERATIONS.md",
+      "category": "operations",
+      "role": "Qualification, recovery, retention and cost controls"
+    },
+    {
+      "path": "docs/PRODUCTION_READINESS.md",
+      "category": "operations",
+      "role": "Supported production boundary and release-readiness gates"
+    },
+    {
+      "path": "docs/RELEASES.md",
+      "category": "release",
+      "role": "Semantic versioning, DroneGS tags and signed promotion"
+    },
+    {
+      "path": "docs/REQUIRED_CHECKS.md",
+      "category": "ci",
+      "role": "Branch protection and required merge qualification gates"
+    },
+    {
+      "path": "DEVELOPMENT.md",
+      "category": "development",
+      "role": "Local tests, typing ratchets, CI scopes and lockfiles"
+    },
+    {
+      "path": "LOCAL_PIPELINE.md",
+      "category": "development",
+      "role": "Infrastructure-free scientific local runner"
+    },
+    {
+      "path": "docs/FACADE_ORTHOPHOTO.md",
+      "category": "workflow",
+      "role": "HD facade local-frame workflow and Caspar reconstruction"
+    },
+    {
+      "path": "docs/FAST_ALIGNMENT.md",
+      "category": "workflow",
+      "role": "Fast aerial alignment and RTK/GCP behavior"
+    },
+    {
+      "path": "docs/GEOSPATIAL_WORKSPACE.md",
+      "category": "workflow",
+      "role": "Map workspace, AI detections, measurements and exports"
+    },
+    {
+      "path": "docs/contracts/versioned-stage-dag-v1.md",
+      "category": "contract",
+      "role": "Runtime v2 stage DAG and resource classes"
+    },
+    {
+      "path": "docs/contracts/quality-profiles-v3.md",
+      "category": "contract",
+      "role": "Qualified fast-v2, normal-v3 and high-quality-v4 profiles"
+    },
+    {
+      "path": "docs/contracts/gstile-production-defaults-v1.md",
+      "category": "contract",
+      "role": "GSTile production defaults and rollback switches"
+    },
+    {
+      "path": "docs/contracts/postgres-tenant-rls-v1.md",
+      "category": "contract",
+      "role": "PostgreSQL tenant RLS and separated DB roles"
+    },
+    {
+      "path": "docs/contracts/organization-boundary-v1.md",
+      "category": "contract",
+      "role": "Organization isolation and versioned storage prefixes"
+    },
+    {
+      "path": "docs/contracts/identity-control-plane-v1.md",
+      "category": "contract",
+      "role": "Durable members, credentials and identity audit"
+    },
+    {
+      "path": "docs/contracts/platform-identity-boundary-v1.md",
+      "category": "contract",
+      "role": "Support realm, invitations and recovery boundary"
+    },
+    {
+      "path": "docs/contracts/organization-saas-policy-v1.md",
+      "category": "contract",
+      "role": "Commercial quotas, retention and usage ledger"
+    },
+    {
+      "path": "docs/contracts/tenant-datasets-v1.md",
+      "category": "contract",
+      "role": "Tenant-owned dataset catalogue and upload boundary"
+    },
+    {
+      "path": "docs/contracts/artifact-manifest-v3.md",
+      "category": "contract",
+      "role": "Incremental content-addressed artifact manifests"
+    },
+    {
+      "path": "docs/contracts/tenant-cas-v3.md",
+      "category": "contract",
+      "role": "Tenant content-addressed storage layout"
+    },
+    {
+      "path": "docs/contracts/mission-ownership-v1.md",
+      "category": "contract",
+      "role": "Mission ownership, catalogue and support scope"
+    },
+    {
+      "path": "docs/contracts/explorer-editing-styles-v1.md",
+      "category": "contract",
+      "role": "Audited feature corrections and named raster styles"
+    },
+    {
+      "path": "docs/contracts/frontend-runtime-contracts-v1.md",
+      "category": "contract",
+      "role": "Browser runtime response validation"
+    },
+    {
+      "path": "docs/dronegs/ARCHITECTURE.md",
+      "category": "dronegs",
+      "role": "DroneGS native C++23/CUDA trainer architecture"
+    },
+    {
+      "path": "docs/dronegs/BACKENDS.md",
+      "category": "dronegs",
+      "role": "DroneGS backend selection boundary"
+    },
+    {
+      "path": "docs/dronegs/GPL_COMPONENTS.md",
+      "category": "legal",
+      "role": "Third-party CUDA/CUB and GPL component provenance"
+    },
+    {
+      "path": "docs/dronegs/contracts/trainer-cli-v1.md",
+      "category": "contract",
+      "role": "DroneGS trainer CLI contract"
+    },
+    {
+      "path": "THIRD_PARTY_NOTICES.md",
+      "category": "legal",
+      "role": "Repository third-party licenses and notices"
+    },
+    {
+      "path": "docs/audits/2026-12-20-audit-remediation.md",
+      "category": "audit",
+      "role": "Current December 2026 audit ledger (AUDIT-2026-12-20-01 / -02)"
+    },
+    {
+      "path": "docs/audits/2026-08-29-audit-verification.md",
+      "category": "audit",
+      "role": "August 2026 structural verification baseline"
+    },
+    {
+      "path": "docs/audits/2026-08-28-current-production-cleanup.md",
+      "category": "audit",
+      "role": "August 2026 production cleanup record"
+    },
+    {
+      "path": "docs/audit-2026-09-05.md",
+      "category": "audit",
+      "role": "September 2026 audit follow-up ledger"
+    }
+  ]
+}

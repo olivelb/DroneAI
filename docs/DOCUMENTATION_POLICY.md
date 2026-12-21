@@ -36,5 +36,7 @@ Before merging a release change, reviewers must also check:
 - historical claims for a revision, dataset, hardware and evidence link;
 - current limitations without duplicating already implemented work.
 
-The current verification disposition is
+The current audit remediation ledger is
+[`audits/2026-12-20-audit-remediation.md`](audits/2026-12-20-audit-remediation.md),
+building on the structural verification baseline in
 [`audits/2026-08-29-audit-verification.md`](audits/2026-08-29-audit-verification.md).
