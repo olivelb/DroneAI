@@ -1,3 +1,4 @@
+import { waitForRetry } from "../wait-for-retry";
 import type { GsTilePersistentCache } from "./persistent-range-cache";
 import { GsTileMemoryRangeCache } from "./memory-range-cache";
 
@@ -61,20 +62,6 @@ const retryDelay = (error: unknown, retry: number): number | null => {
   }
   return 150 * 2 ** retry + Math.floor(Math.random() * 100);
 };
-
-const waitForRetry = (milliseconds: number, signal: AbortSignal) =>
-  new Promise<void>((resolve, reject) => {
-    signal.throwIfAborted();
-    const abort = () => {
-      clearTimeout(timer);
-      reject(signal.reason);
-    };
-    const timer = setTimeout(() => {
-      signal.removeEventListener("abort", abort);
-      resolve();
-    }, milliseconds);
-    signal.addEventListener("abort", abort, { once: true });
-  });
 
 const expectedContentRange = (range: ByteRange, total: number | null) => {
   const end = range.start + (range.length - 1);

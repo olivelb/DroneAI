@@ -1,4 +1,5 @@
 import { api, ApiError } from "./api-client";
+import { waitForRetry } from "./wait-for-retry";
 import { fileResume, UploadResumeMismatch } from "./upload-resume";
 import {
   parseDirectUploadSession,
@@ -12,13 +13,6 @@ import {
 
 const retryable = (error: unknown) => error instanceof TypeError ||
   (error instanceof ApiError && (error.status === 408 || error.status === 429 || error.status >= 500));
-
-const pause = (milliseconds: number, signal: AbortSignal) => new Promise<void>((resolve, reject) => {
-  signal.throwIfAborted();
-  const abort = () => { clearTimeout(timer); reject(signal.reason); };
-  const timer = setTimeout(() => { signal.removeEventListener("abort", abort); resolve(); }, milliseconds);
-  signal.addEventListener("abort", abort, { once: true });
-});
 
 const settleWorkers = async (count: number, worker: () => Promise<void>, controller: AbortController) => {
   let failure: unknown;
@@ -78,7 +72,7 @@ const uploadPart = async (
       return { part_number: partNumber, etag };
     } catch (error) {
       if (signal.aborted || !retryable(error)) throw error;
-      if (attempt < 3) await pause(Math.max(
+      if (attempt < 3) await waitForRetry(Math.max(
         error instanceof ApiError ? error.retryAfterMs || 0 : 0,
         250 * 2 ** (attempt - 1) + Math.random() * 250,
       ), signal);
