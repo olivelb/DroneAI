@@ -240,3 +240,23 @@ at least 3.55.0, and an FTS5 roundtrip. Every Rasterio copy must either lack
 FTS5 or meet the same version floor. The local image loaded Python SQLite
 3.55.0 and Rasterio SQLite 3.50.4 with FTS5 disabled. The GeoPackage
 roundtrip remains mandatory. Revoke the entry before relaxing any check.
+
+## Python development audit (2026-12-31)
+
+The [strict Python audit](../scripts/ci/audit_python.py) has a separate
+seven-day exception for [CVE-2026-137940](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9)
+on Pillow 13.0.0 only. It runs from 2026-12-31 through 2027-01-06 inclusive
+(UTC). The advisory concerns ImageMath. No direct use was found in DroneAI.
+A literal reference in tracked Python files, type stubs or notebooks stops
+the exception. This static check cannot rule out dynamic or indirect use.
+
+Run `make audit PYTHON=python` in the locked development environment. The
+audit uses a fresh advisory cache and emits a warning on acceptance. A
+second finding, a listed fix, a different affected version, an audit error
+or expiry blocks acceptance. A clean audit passes independently. This
+exception has no effect on image scanning or signing.
+
+Once a fix is available, refresh the affected locks and hashes, rerun the
+tests and audit, then restore direct `pip_audit --strict` in the Makefile
+and remove the temporary wrapper and its tests. To revoke early, restore
+the direct audit immediately.
