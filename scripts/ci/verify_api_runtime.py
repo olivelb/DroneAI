@@ -135,21 +135,49 @@ def verify_projection() -> dict[str, object]:
             "network": transformer.is_network_enabled, "lambert93": [x, y]}
 
 
+def verify_backport(package: str) -> str:
+    expected = {"libsqlite3-0": "3.55.0-1+droneai1", "libexpat1": "2.11.0-2+droneai1"}
+    label = "SQLite" if package == "libsqlite3-0" else "Expat"
+    installed = subprocess.check_output(
+        ["dpkg-query", "--show", "--showformat=${Version}", package], text=True
+    ).strip()
+    require(installed == expected[package], f"Unqualified {label} package: {installed}")
+    changes = subprocess.check_output(["dpkg", "--verify", package], text=True)
+    # Debian slim excludes documentation at unpack time. Never ignore a
+    # changed file, a missing library or an unexpected diagnostic.
+    problems = [line for line in changes.splitlines()
+                if not line.startswith(f"missing     /usr/share/doc/{package}/")]
+    require(not problems, f"{package} files missing or modified: {problems}")
+    return installed
+
+
+def verify_binding(extension: Path, system: Path, symbol: str) -> None:
+    """The Python extension must resolve the symbol from this already mapped library."""
+    consumer = ctypes.CDLL(str(extension), mode=os.RTLD_NOLOAD)
+    library = ctypes.CDLL(str(system), mode=os.RTLD_NOLOAD)
+    require(hasattr(consumer, symbol), f"Missing {extension.name} binding for {symbol}")
+    actual = ctypes.cast(getattr(consumer, symbol), ctypes.c_void_p).value
+    expected = ctypes.cast(getattr(library, symbol), ctypes.c_void_p).value
+    require(actual is not None and actual == expected, f"Unexpected {extension.name} binding for {symbol}")
+
+
 def verify_sqlite() -> dict[str, object]:
     import numpy as np
     import rasterio
     from rasterio.transform import from_origin
 
-    installed = subprocess.check_output(
-        ["dpkg-query", "--show", "--showformat=${Version}", "libsqlite3-0"], text=True
-    )
-    require(installed == "3.55.0-1", f"Unqualified SQLite package: {installed}")
+    installed = verify_backport("libsqlite3-0")
     require_safe_fts5(sqlite3.sqlite_version_info, True, "Python")
     with sqlite3.connect(":memory:") as database:
         database.execute("CREATE VIRTUAL TABLE pages USING fts5(body)")
         database.execute("INSERT INTO pages VALUES (?)", ("drone mapping",))
         result = database.execute("SELECT body FROM pages WHERE pages MATCH 'drone'").fetchall()
         require(result == [("drone mapping",)], "SQLite FTS5 roundtrip failed")
+        database.execute("UPDATE pages SET body = 'drone aerial survey'")
+        database.execute("INSERT INTO pages VALUES ('survey')")
+        database.execute("DELETE FROM pages WHERE body = 'survey'")
+        nearby = database.execute("SELECT body FROM pages WHERE pages MATCH 'NEAR(drone survey, 2)'").fetchall()
+        require(nearby == [("drone aerial survey",)], "SQLite FTS5 proximity query failed")
         database.execute("INSERT INTO pages(pages) VALUES ('integrity-check')")
 
     # Exercise a real GDAL SQLite consumer, not just dlopen/import success.
@@ -283,10 +311,8 @@ def verify_pcre2() -> dict[str, object]:
 
 
 def check_xml_versions(py_version: str, parser_version: str) -> None:
-    # This is the current embedded parser, not the patched Debian library.
-    # Keep the residual visible until the Python base is remediated.
-    require(py_version == "expat_2.9.0", f"Unreviewed pyexpat: {py_version}")
-    require(parser_version == "Expat 2.9.0", f"Unreviewed ElementTree parser: {parser_version}")
+    require(py_version == "expat_2.11.0", f"Unreviewed pyexpat: {py_version}")
+    require(parser_version == "Expat 2.11.0", f"Unreviewed ElementTree parser: {parser_version}")
 
 
 def verify_expat(paths: dict[str, Path]) -> dict[str, object]:
@@ -295,10 +321,8 @@ def verify_expat(paths: dict[str, Path]) -> dict[str, object]:
 
     from shared.safe_xml import parse_xml
 
-    installed = subprocess.check_output(
-        ["dpkg-query", "--show", "--showformat=${Version}", "libexpat1"], text=True
-    ).strip()
-    require(installed == "2.11.0-2", f"Unqualified Expat package: {installed}")
+    installed = verify_backport("libexpat1")
+    verify_binding(paths["pyexpat"], paths["expat"], "XML_ParserCreate_MM")
     versions = {}
     for name in ("expat", "expatw"):
         library = ctypes.CDLL(str(paths[name]))
@@ -307,7 +331,6 @@ def verify_expat(paths: dict[str, Path]) -> dict[str, object]:
         require(versions[name] == "expat_2.11.0", f"Unreviewed {name}: {versions[name]}")
     parser_version = ElementTree.XMLParser().version
     check_xml_versions(pyexpat.EXPAT_VERSION, parser_version)
-    print("Embedded Expat 2.9.0 still needs an update. DTD rejection is a mitigation.", file=sys.stderr)
     root = parse_xml("<markers><marker id='1'/></markers>")
     marker = root.find("marker")
     require(marker is not None and marker.attrib.get("id") == "1", "Expat XML roundtrip failed")
@@ -320,7 +343,7 @@ def verify_expat(paths: dict[str, Path]) -> dict[str, object]:
             raise RuntimeError(f"DTD accepted in {encoding}")
     return {"package": installed, "runtime": versions["expat"], "wide": versions["expatw"],
             "pyexpat": pyexpat.EXPAT_VERSION, "elementtree": parser_version,
-            "xml_roundtrip": True, "dtd_rejected": True, "embedded_update_pending": True}
+            "xml_roundtrip": True, "dtd_rejected": True, "system_binding": True}
 
 
 def main() -> None:
@@ -333,6 +356,8 @@ def main() -> None:
     projection = verify_projection()
     sqlite = verify_sqlite()
     paths = verify_inventory()
+    verify_binding(paths["_sqlite3"], paths["sqlite"], "sqlite3_open_v2")
+    sqlite["system_binding"] = True
     sqlite["system"] = inspect_sqlite("sqlite", paths["sqlite"])
     for owner in ("rasterio", "pyproj"):
         sqlite[owner] = [inspect_sqlite(owner, paths[owner])]

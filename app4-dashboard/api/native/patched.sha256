@@ -1,0 +1,6 @@
+1ca9e68a4ecc9d8fbe7775c6f6dd4ff0bf038e8933c8577160b15d1a07cc82f4  expat/expat/lib/xmlparse.c
+feec7cac35969e1614c154f71865b5206efe804c9932aa573240e16a495bd21c  sqlite3/ext/fts5/fts5Int.h
+9179e2f6e9b2faf3466c072e9f83da0f68811a21e05fb0d503c4b617bf10eb75  sqlite3/ext/fts5/fts5_buffer.c
+5af01ac83d1eccb04bab4713b7fbdcaebf1349f50245e9b632051defc6dcb049  sqlite3/ext/fts5/fts5_config.c
+e73efb77ceedeecb251067e643e78bafd974f9f7e3045e2887e0061d1030cf26  sqlite3/ext/fts5/fts5_expr.c
+47ddfb98f4af7e8a0bd663ba202f6a1e50037813c0739e50448f87dcf9f4880f  sqlite3/ext/fts5/fts5_index.c
