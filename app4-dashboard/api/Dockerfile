@@ -1,4 +1,4 @@
-FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS native-packages
+FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 AS native-packages
 
 # Signed immutable Debian snapshot; only this build stage can see sid.
 # Expired metadata is allowed only for this dated archive; signatures stay required.
@@ -11,7 +11,7 @@ RUN printf '%s\n' \
       download libsqlite3-0=3.55.0-1 libacl1=2.4.0-1 tar=1.35+dfsg-7 libexpat1=2.11.0-2 \
     && sha256sum /packages/*.deb
 
-FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV PYTHONUNBUFFERED=1
