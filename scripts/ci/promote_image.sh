@@ -59,17 +59,13 @@ docker run --rm \
     image --image-src remote --scanners vuln --severity HIGH,CRITICAL \
     --format json --output "/output/${name}.trivy.json" \
     "$target"
-# Recheck the reviewed native consumers on the exact image being signed.
+report="${evidence_dir}/${name}.trivy.json"
 if [[ "$name" == "drone-dashboard-api" ]]; then
-    docker run --rm --pull always --network none --read-only \
-        --cap-drop ALL --security-opt no-new-privileges \
-        --user 10001:10001 --tmpfs /tmp:rw,nosuid,nodev,size=64m \
-        --volume "${PWD}/scripts/ci/verify_api_runtime.py:/opt/verify-api-runtime.py:ro" \
-        --entrypoint python "$target" /opt/verify-api-runtime.py \
-        > "${evidence_dir}/${name}.native-runtime.json"
+    bash "$(dirname "$0")/check_api_vex.sh" "$target" remote "$evidence_dir" "$trivy_cache" "$trivy_image"
+    report="${evidence_dir}/${name}.vex.trivy.json"
 fi
 python3 -m scripts.ci.verify_unfixed_cves \
-    --report "${evidence_dir}/${name}.trivy.json" \
+    --report "$report" \
     --image "$name" \
     --waivers security/unfixed-cve-waivers.json
 docker run --rm \

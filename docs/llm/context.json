@@ -14,7 +14,7 @@
       "core_non_benchmark_markdown_files": 94,
       "shared_root_python_modules": 80,
       "gaussian_ortho_python_modules": 30,
-      "active_cve_waivers": 25
+      "active_cve_waivers": 3
     },
     "gh_cli_rule": "Run all GitHub operations through authenticated gh CLI in Ubuntu WSL; do not bypass required CI gates or branch protections."
   },
@@ -303,7 +303,8 @@
       ],
       "cve_waiver_policy": {
         "registry": "security/unfixed-cve-waivers.json",
-        "active_waivers": 25,
+        "active_waivers": 3,
+        "api_openvex": "security/api.openvex.json",
         "warn_within_days": 14,
         "weekly_workflow": ".github/workflows/cve-waiver-check.yml"
       }

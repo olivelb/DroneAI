@@ -1,4 +1,57 @@
-# API runtime supply-chain audit (2026-09-08)
+# API runtime supply-chain audit
+
+## Current OpenVEX policy (2026-12-31)
+
+The dashboard API uses [22 OpenVEX statements](api.openvex.json). They replace
+the entries formerly expiring on 2027-01-19. The historical sections below
+record earlier scans and acceptance windows. The [temporary registry](unfixed-cve-waivers.json)
+retains only CVE-2026-146838 for libc6 and libc-bin, and CVE-2026-159452 for
+libsqlite3-0. All three expire after 2027-01-29 UTC. The Pillow development
+audit has a separate deadline.
+
+| Status | Occurrences | Evidence required on each API build and before signing |
+|---|---:|---|
+| fixed | 5 | Expat narrow and wide libraries, Debian versions, reviewed SHA-256, Python binding and XML checks |
+| fixed | 6 | SQLite build, SHA-256, Python binding, FTS5 tests, private SQLite feature checks and GeoPackage roundtrip |
+| fixed | 1 | ACL version, SHA-256, descriptor, symlink and consumer checks |
+| not_affected | 10 | The vulnerable tools or libraries are absent. Three ncurses, two systemd, four util-linux and one dpkg finding share source packages with retained components. |
+
+The [image checks](../scripts/ci/verify_api_runtime.py) run as UID 10001
+on a read-only filesystem without network access. The amd64 library hashes
+come from the reviewed #419 image. Reproduce them from the signed sources
+and checked patches when updating the image. A compiler or package change
+may require requalification. Never copy a new hash into the verifier solely
+because the build failed.
+
+The [shared API check](../scripts/ci/check_api_vex.sh) uses the same image
+reference and cached Trivy database as the raw scan. Promotion uses the
+immutable registry digest. Only the repository-owned policy is mounted.
+No external VEX discovery is enabled. The [reconciliation step](../scripts/ci/verify_api_vex.py)
+checks both image identities, the Debian inventory and every finding. Each
+VEX statement requires one exact package URL including version, architecture
+and distribution. Unknown suppressions, changed severity, missing checks,
+fixable findings and missing raw rows fail qualification. A claim may become
+unused when Trivy stops reporting an advisory. Remove it during the next
+evidence review. The Trivy VEX options are experimental. Retest the JSON
+contract before changing the scanner version.
+
+Both CI and promotion keep the following evidence with the image prefix.
+
+- `.trivy.json` contains the original HIGH and CRITICAL scan and remains
+  the vulnerability report referenced by the release manifest.
+- `.vex.trivy.json` includes the remaining findings and
+  `ExperimentalModifiedFindings` with each applied status.
+- `.native-runtime.json` records the mounted checker results and hashes.
+- `.cdx.json` records the CycloneDX inventory.
+
+The unchanged expiry check runs against the residual findings. The independent
+fixable HIGH/CRITICAL gate still scans without VEX. Other images continue
+to use their full raw reports. To revoke a claim, remove it and its expected
+mapping together. The corresponding finding blocks promotion until corrected
+or separately reviewed. To roll back VEX, restore the raw validation path and
+requalify every outstanding finding before signing.
+
+## Initial image (2026-09-08)
 
 The API image keeps Python 3.12 and its pinned Debian base. It removes unused
 `bsdutils`, `login`, `mount`, `util-linux`, `perl-base`, `gzip`, and `ncurses-bin` through apt, followed

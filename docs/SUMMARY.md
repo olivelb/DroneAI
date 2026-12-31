@@ -72,7 +72,8 @@ HD facade workflow uses `FACADE_HD_V4` with DroneGS profile
 - **Required merge checks**: `CI gate, CUDA validation gate, CodeQL gate, GPU qualification gate, Native viewer gate`.
 - **Scoped CI**: Docs/contract changes trigger only `docs`, `python` and
   `duplication` — no container, CUDA, GPU or Windows viewer rebuilds.
-- **CVE hygiene**: `22` active unfixed CVE waivers audited by
+- **CVE hygiene** includes [22 verified API OpenVEX statements](../security/API_RUNTIME.md)
+  and three temporary waivers audited by
   `verify_unfixed_cves.py --warn-within-days 14` and weekly
   `.github/workflows/cve-waiver-check.yml`.
 

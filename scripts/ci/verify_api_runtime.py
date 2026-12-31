@@ -6,6 +6,7 @@ rather than trusting an image-provided checker. Failure prevents signing.
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import importlib
 import json
 import locale
@@ -346,6 +347,27 @@ def verify_expat(paths: dict[str, Path]) -> dict[str, object]:
             "xml_roundtrip": True, "dtd_rejected": True, "system_binding": True}
 
 
+# SHA-256 of the reviewed linux/amd64 binaries in the API build. Compare
+# actual bytes as well as the dpkg metadata before accepting any VEX claim.
+LIBRARY_SHA256 = {
+    "expat": "c1a0760e1915cfcb98420b007258e2e31a14d65e754d09f4bc398d110f075f65",
+    "expatw": "52764fab2340bb70201c7f77534afb15bf68a2adb988732e858d4eebb6be0964",
+    "sqlite": "55d93624df48bc18a9fe733ab6f8f924797fa2cf6d4fd8fddb6f4ee603adc426",
+    "acl": "f8bae3fdb384de06c68660b7b67e7b76d23692a38a31b8da115178a921e3d18e",
+}
+
+
+def verify_library_hashes(paths: dict[str, Path]) -> dict[str, str]:
+    system = Path("/usr/lib") / sysconfig.get_config_var("MULTIARCH")
+    libraries = {**paths, "acl": system / "libacl.so.1"}
+    hashes = {}
+    for name, expected in LIBRARY_SHA256.items():
+        with libraries[name].open("rb") as stream:
+            hashes[name] = hashlib.file_digest(stream, "sha256").hexdigest()
+        require(hashes[name] == expected, f"Unreviewed API library bytes: {name}")
+    return hashes
+
+
 def main() -> None:
     require(os.getuid() == 10001, "Qualification must run as service UID 10001")
     # A mounted promotion check runs from /opt. Import the same API as Uvicorn
@@ -365,6 +387,7 @@ def main() -> None:
         "locale": locale_result,
         "projection": projection,
         "native_paths": {key: str(path) for key, path in paths.items()},
+        "library_sha256": verify_library_hashes(paths),
         "components": verify_absent_components(),
         "sqlite": sqlite,
         "acl": verify_acl(),
