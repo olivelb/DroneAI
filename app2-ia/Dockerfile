@@ -59,4 +59,7 @@ COPY --chown=10001:10001 app2-ia/ /app/app2-ia/
 
 USER 10001:10001
 
+# Verify the actual locked SAM3 loader offline using temporary synthetic weights.
+RUN --network=none PYTHONPATH=/app CUDA_VISIBLE_DEVICES="" OMP_NUM_THREADS=2 python3 /app/app2-ia/verify_sam3_runtime.py
+
 CMD ["python3", "app2-ia/stage_executor.py"]

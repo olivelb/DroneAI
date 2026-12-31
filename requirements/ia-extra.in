@@ -13,7 +13,7 @@ sentencepiece
 sqlalchemy
 torch==2.13.0+cu129
 torchvision==0.28.0+cu129
-transformers
+transformers>=5.25.0,<6
 ultralytics==8.4.0
 # HTTPS proxy TLS and chunked-response security fixes.
 urllib3>=2.8.0,<3

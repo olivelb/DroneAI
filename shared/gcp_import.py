@@ -15,6 +15,7 @@ from typing import Any
 from pyproj import CRS, Transformer
 
 from shared.gcp_control import normalize_gcp_role
+from shared.safe_xml import parse_xml
 
 
 @dataclass(frozen=True)
@@ -274,7 +275,7 @@ def _safe_xml_root(text: str) -> ElementTree.Element:
     if re.search(r"<!\s*(?:DOCTYPE|ENTITY|ATTLIST)", text, flags=re.IGNORECASE):
         raise ValueError("XML document type and entity declarations are not allowed")
     try:
-        return ElementTree.fromstring(text)
+        return parse_xml(text)
     except ElementTree.ParseError as error:
         raise ValueError(f"invalid XML: {error}") from error
 

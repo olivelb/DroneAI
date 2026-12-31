@@ -9,7 +9,7 @@ prometheus-client
 psycopg2-binary
 pydantic
 python-multipart
-pyproj
+pyproj>=3.8.0
 rasterio
 sqlalchemy
 uvicorn[standard]

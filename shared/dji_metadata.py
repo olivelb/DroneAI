@@ -18,6 +18,8 @@ from pathlib import Path
 from typing import Any, cast
 from collections.abc import Iterable
 
+from shared.safe_xml import parse_xml
+
 SEQUENCE_PATTERNS = (
     re.compile(r"_(\d{3,6})_[A-Za-z0-9-]+\.[^.]+$"),
     re.compile(r"_(\d{3,6})\.[^.]+$"),
@@ -113,7 +115,7 @@ def _xmp_properties(path: str | Path) -> dict[str, str]:
     if b"<!doctype" in lowered or b"<!entity" in lowered or b"<!attlist" in lowered:
         raise ValueError(f"Unsafe XMP declaration in {Path(path).name}")
     try:
-        root = ET.fromstring(packet)
+        root = parse_xml(packet)
     except ET.ParseError:
         return {}
     properties: dict[str, str] = {}
