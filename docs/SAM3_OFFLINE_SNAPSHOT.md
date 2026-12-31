@@ -38,3 +38,25 @@ local settings. No licensed model snapshot was supplied for this audit: model
 packaging and real inference with network egress disabled remain deployment
 qualification requirements. This change does not claim new inference accuracy,
 performance or a completed production offline rollout.
+
+## Offline worker compatibility check
+
+The worker build runs [a CPU smoke test](../app2-ia/verify_sam3_runtime.py)
+as the service user with networking disabled. It creates a tiny SAM3 model,
+a CLIP tokenizer and an image processor locally, saves a temporary snapshot
+and passes it through the production `Sam3Backend`. It checks that a wrong
+SHA-256 is rejected and that a successful inference records the verified
+digest. The synthetic checkpoint and tile are deleted with the temporary
+directory. No model token or production weights are required.
+
+To repeat the check in the worker environment, run
+`PYTHONPATH=. CUDA_VISIBLE_DEVICES="" python3 app2-ia/verify_sam3_runtime.py`
+from the repository root. This tests library compatibility and loading.
+Actual segmentation quality, GPU capacity and licensed snapshot provenance
+require separate qualification.
+
+The IA lock uses Transformers 5.25.0 for
+[CVE-2026-145808](https://github.com/advisories/GHSA-p9cj-vqc4-6qf6).
+The worker uses the model and processor APIs directly. It does not start
+the Transformers serving CLI. The compatible Hub 2.4.0 and Tokenizers
+0.23.3 pins keep the existing PyTorch, torchvision and CUDA versions.
