@@ -260,3 +260,43 @@ Once a fix is available, refresh the affected locks and hashes, rerun the
 tests and audit, then restore direct `pip_audit --strict` in the Makefile
 and remove the temporary wrapper and its tests. To revoke early, restore
 the direct audit immediately.
+
+## Native consumers and XML inputs (2026-12-31)
+
+The API and development locks now use pyproj 3.8.0. The Linux API image
+uses PROJ 9.8.1 with its packaged database and networking off. The
+[verifier](../scripts/ci/verify_api_runtime.py) imports the HTTP application,
+checks a WGS 84 to Lambert-93 reference point and exercises a GeoPackage.
+It compares SQLite and Expat shared objects under /usr, /app and /opt with
+the expected paths and Linux process mappings before probing the libraries.
+The wide-character Expat library is checked explicitly even when unused.
+A missing mapping, additional named copy, changed native version or unexpected
+SQLite feature set fails the build and the read-only check before signing.
+
+| Consumer | Reviewed Linux image | Checked behavior |
+|---|---|---|
+| Python sqlite3 | 3.55.0 | System FTS5 and SESSION enabled, integrity check and query |
+| pyproj | 3.53.4 | FTS5 and SESSION absent |
+| Rasterio | 3.50.4 | FTS5 and SESSION absent, GeoPackage roundtrip |
+| Debian Expat | 2.11.0 | Narrow and wide libraries |
+| Python pyexpat and ElementTree | 2.9.0 | Embedded version reported independently, DTD rejection required |
+
+The [shared XML parser](../shared/safe_xml.py) rejects document types after
+decoding and before processing declarations. The GCP and DJI XMP input
+filters remain in place. The image checks normal XML and rejection of DTDs
+in UTF-8 and UTF-16. The parser tests also cover multibyte JPEG metadata,
+external document identifiers, internal declarations and ordinary escaping.
+
+**Remaining work.** Python's embedded Expat 2.9.0 still requires remediation.
+The report flags this as `embedded_update_pending`. The version baseline
+identifies drift and does not certify that version as patched. Debian
+Expat 2.11.0 and system SQLite 3.55.0 with FTS5 still require the December
+fixes for CVE-2026-137992, CVE-2026-154739 and CVE-2026-154740. Review every changed copy, including embedded
+libraries, before updating these expected versions. Named shared objects
+and the two Python parser version queries cannot identify arbitrary
+statically linked dependencies. Repeat the checks on the target platform.
+
+This change adds no waiver and changes no deadline. Retain the independent
+Trivy and registry checks. To roll back pyproj, restore the corresponding
+locks and review the old wheel's FTS5 exposure before any promotion. Keep
+the XML protections in place.

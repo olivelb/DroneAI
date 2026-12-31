@@ -6,6 +6,7 @@ rather than trusting an image-provided checker. Failure prevents signing.
 from __future__ import annotations
 
 import ctypes
+import importlib
 import json
 import locale
 import os
@@ -13,6 +14,8 @@ from pathlib import Path
 import shutil
 import sqlite3
 import subprocess
+import sys
+import sysconfig
 import tempfile
 
 
@@ -42,6 +45,96 @@ def require_safe_fts5(version: tuple[int, ...], enabled: bool, consumer: str) ->
     require(not enabled or version >= (3, 55, 0), f"Unqualified SQLite FTS5 in {consumer}: {version}")
 
 
+# The reviewed Linux image contains two Python extensions and five native
+# libraries. Check the filesystem and the API process independently. A new
+# wheel, library or static Python parser needs an explicit review.
+def native_paths() -> dict[str, Path]:
+    system = Path("/usr/lib") / sysconfig.get_config_var("MULTIARCH")
+    extensions = Path(sysconfig.get_config_var("DESTSHARED"))
+    suffix = sysconfig.get_config_var("EXT_SUFFIX")
+    paths = {
+        "sqlite": system / "libsqlite3.so.0",
+        "expat": system / "libexpat.so.1",
+        "expatw": system / "libexpatw.so.1",
+        "_sqlite3": extensions / f"_sqlite3{suffix}",
+        "pyexpat": extensions / f"pyexpat{suffix}",
+    }
+    for owner in ("rasterio", "pyproj"):
+        directory = Path(sysconfig.get_path("platlib")) / f"{owner}.libs"
+        matches = list(directory.glob("libsqlite3*.so*"))
+        require(len(matches) == 1 and not matches[0].is_symlink(), f"Unexpected {owner} SQLite layout: {matches}")
+        paths[owner] = matches[0]
+    resolved = {name: path.resolve(strict=True) for name, path in paths.items()}
+    require(len(set(resolved.values())) == len(paths), "Unexpected native library alias")
+    return resolved
+
+
+def is_native_copy(path: Path) -> bool:
+    name = path.name.lower()
+    return ".so" in name and ("sqlite" in name or "expat" in name)
+
+
+def check_inventory(paths: dict[str, Path], installed: set[Path], loaded: set[Path]) -> None:
+    expected = set(paths.values())
+    require(installed == expected, f"Unreviewed SQLite/Expat installation: {installed ^ expected}")
+    # The Debian wide-character Expat library is checked separately using ctypes.
+    required = expected - {paths["expatw"]}
+    require(required <= loaded <= expected, f"Unreviewed SQLite/Expat mappings: {loaded ^ required}")
+
+
+def verify_inventory() -> dict[str, Path]:
+    paths = native_paths()
+    installed = {
+        path.resolve(strict=True)
+        for root in ("/usr", "/app", "/opt")
+        for path in Path(root).rglob("*.so*") if is_native_copy(path)
+    }
+    loaded = set()
+    for row in Path("/proc/self/maps").read_text().splitlines():
+        fields = row.split(maxsplit=5)
+        if len(fields) == 6 and is_native_copy(Path(fields[5])):
+            loaded.add(Path(fields[5]).resolve(strict=True))
+    check_inventory(paths, installed, loaded)
+    return paths
+
+
+def check_sqlite_features(owner: str, version: str, fts5: bool, session: bool) -> None:
+    expected = {"sqlite": "3.55.0", "pyproj": "3.53.4", "rasterio": "3.50.4"}
+    require(expected.get(owner) == version, f"Unreviewed SQLite in {owner}: {version}")
+    require_safe_fts5(tuple(map(int, version.split("."))), fts5, owner)
+    if owner != "sqlite":
+        require(not fts5 and not session, f"Unexpected FTS5 or SESSION in {owner}")
+    else:
+        require(fts5 and session, "System SQLite compile options changed")
+
+
+def inspect_sqlite(owner: str, path: Path) -> dict[str, object]:
+    # RTLD_NOLOAD prevents the probe itself from introducing a missing dependency.
+    library = ctypes.CDLL(str(path), mode=os.RTLD_NOLOAD)
+    library.sqlite3_libversion.restype = ctypes.c_char_p
+    version = library.sqlite3_libversion().decode()
+    library.sqlite3_compileoption_used.argtypes = [ctypes.c_char_p]
+    library.sqlite3_compileoption_used.restype = ctypes.c_int
+    fts5 = bool(library.sqlite3_compileoption_used(b"ENABLE_FTS5"))
+    session = bool(library.sqlite3_compileoption_used(b"ENABLE_SESSION"))
+    require(session == hasattr(library, "sqlite3changeset_apply"), f"Inconsistent SESSION in {owner}")
+    check_sqlite_features(owner, version, fts5, session)
+    return {"library": path.name, "version": version, "fts5": fts5, "session": session}
+
+
+def verify_projection() -> dict[str, object]:
+    import pyproj
+
+    require(pyproj.__version__ == "3.8.0", f"Unreviewed pyproj: {pyproj.__version__}")
+    require(pyproj.proj_version_str == "9.8.1", f"Unreviewed PROJ: {pyproj.proj_version_str}")
+    transformer = pyproj.Transformer.from_crs(4326, 2154, always_xy=True)
+    require(not transformer.is_network_enabled, "PROJ network access must be disabled")
+    x, y = transformer.transform(2.3522, 48.8566, errcheck=True)
+    require(abs(x - 652469.023) < 0.01 and abs(y - 6862035.259) < 0.01, "Lambert-93 projection mismatch")
+    return {"pyproj": pyproj.__version__, "proj": pyproj.proj_version_str,
+            "network": transformer.is_network_enabled, "lambert93": [x, y]}
+
+
 def verify_sqlite() -> dict[str, object]:
     import numpy as np
     import rasterio
@@ -59,21 +152,6 @@ def verify_sqlite() -> dict[str, object]:
         require(result == [("drone mapping",)], "SQLite FTS5 roundtrip failed")
         database.execute("INSERT INTO pages(pages) VALUES ('integrity-check')")
 
-    # Rasterio/GDAL wheels load a separate SQLite. Inspect every bundled copy,
-    # never infer its version or compile options from Python's sqlite3 module.
-    libraries = sorted((Path(rasterio.__file__).parent.parent / "rasterio.libs").glob("libsqlite3*.so*"))
-    require(bool(libraries), "Rasterio SQLite layout changed; audit its native dependency")
-    bundled = []
-    for path in libraries:
-        library = ctypes.CDLL(str(path))
-        library.sqlite3_libversion.restype = ctypes.c_char_p
-        version = library.sqlite3_libversion().decode()
-        library.sqlite3_compileoption_used.argtypes = [ctypes.c_char_p]
-        library.sqlite3_compileoption_used.restype = ctypes.c_int
-        fts5 = bool(library.sqlite3_compileoption_used(b"ENABLE_FTS5"))
-        require_safe_fts5(tuple(map(int, version.split("."))), fts5, path.name)
-        bundled.append({"library": path.name, "version": version, "fts5": fts5})
-
     # Exercise a real GDAL SQLite consumer, not just dlopen/import success.
     with tempfile.TemporaryDirectory(prefix="api-sqlite-") as directory:
         path = Path(directory) / "roundtrip.gpkg"
@@ -87,8 +165,7 @@ def verify_sqlite() -> dict[str, object]:
             require(np.array_equal(dataset.read(1), pixels), "GDAL GeoPackage pixel roundtrip failed")
             require(dataset.crs.to_epsg() == 4326, "GDAL GeoPackage CRS roundtrip failed")
     return {"package": installed, "python": sqlite3.sqlite_version,
-            "rasterio": bundled, "fts5_roundtrip": True, "geopackage_roundtrip": True}
-
+            "fts5_roundtrip": True, "geopackage_roundtrip": True}
 
 
 def verify_acl() -> dict[str, object]:
@@ -205,35 +282,68 @@ def verify_pcre2() -> dict[str, object]:
     return {"package": installed, "minimum": minimum, "grep_pcre_roundtrip": True}
 
 
-def verify_expat() -> dict[str, object]:
-    import xml.etree.ElementTree as ElementTree
+def check_xml_versions(py_version: str, parser_version: str) -> None:
+    # This is the current embedded parser, not the patched Debian library.
+    # Keep the residual visible until the Python base is remediated.
+    require(py_version == "expat_2.9.0", f"Unreviewed pyexpat: {py_version}")
+    require(parser_version == "Expat 2.9.0", f"Unreviewed ElementTree parser: {parser_version}")
+
+
+def verify_expat(paths: dict[str, Path]) -> dict[str, object]:
+    import pyexpat
+    from xml.etree import ElementTree
+
+    from shared.safe_xml import parse_xml
 
     installed = subprocess.check_output(
         ["dpkg-query", "--show", "--showformat=${Version}", "libexpat1"], text=True
     ).strip()
     require(installed == "2.11.0-2", f"Unqualified Expat package: {installed}")
-    library = ctypes.CDLL("libexpat.so.1")
-    library.XML_ExpatVersion.restype = ctypes.c_char_p
-    runtime_version = library.XML_ExpatVersion().decode()
-    parts = runtime_version.removeprefix("expat_").split(".")
-    require(
-        len(parts) >= 2 and tuple(map(int, parts[:2])) >= (2, 11),
-        f"Unqualified Expat runtime: {runtime_version}",
-    )
-    root = ElementTree.fromstring("<markers><marker id='1'/></markers>")
+    versions = {}
+    for name in ("expat", "expatw"):
+        library = ctypes.CDLL(str(paths[name]))
+        library.XML_ExpatVersion.restype = ctypes.c_char_p
+        versions[name] = library.XML_ExpatVersion().decode()
+        require(versions[name] == "expat_2.11.0", f"Unreviewed {name}: {versions[name]}")
+    parser_version = ElementTree.XMLParser().version
+    check_xml_versions(pyexpat.EXPAT_VERSION, parser_version)
+    print("Embedded Expat 2.9.0 still needs an update. DTD rejection is a mitigation.", file=sys.stderr)
+    root = parse_xml("<markers><marker id='1'/></markers>")
     marker = root.find("marker")
     require(marker is not None and marker.attrib.get("id") == "1", "Expat XML roundtrip failed")
-    return {"package": installed, "runtime": runtime_version, "xml_roundtrip": True}
+    for encoding in ("utf-8", "utf-16"):
+        try:
+            parse_xml("<!DOCTYPE markers><markers/>".encode(encoding))
+        except ValueError as exc:
+            require("entity declarations" in str(exc), f"Unexpected XML failure: {exc}")
+        else:
+            raise RuntimeError(f"DTD accepted in {encoding}")
+    return {"package": installed, "runtime": versions["expat"], "wide": versions["expatw"],
+            "pyexpat": pyexpat.EXPAT_VERSION, "elementtree": parser_version,
+            "xml_roundtrip": True, "dtd_rejected": True, "embedded_update_pending": True}
 
 
 def main() -> None:
     require(os.getuid() == 10001, "Qualification must run as service UID 10001")
+    # A mounted promotion check runs from /opt. Import the same API as Uvicorn
+    # so the mapping check sees the actual process before any ctypes probes.
+    sys.path.append("/app")
+    locale_result = verify_locale()
+    importlib.import_module("app4-dashboard.api.main")
+    projection = verify_projection()
+    sqlite = verify_sqlite()
+    paths = verify_inventory()
+    sqlite["system"] = inspect_sqlite("sqlite", paths["sqlite"])
+    for owner in ("rasterio", "pyproj"):
+        sqlite[owner] = [inspect_sqlite(owner, paths[owner])]
     print(json.dumps({
-        "locale": verify_locale(),
+        "locale": locale_result,
+        "projection": projection,
+        "native_paths": {key: str(path) for key, path in paths.items()},
         "components": verify_absent_components(),
-        "sqlite": verify_sqlite(),
+        "sqlite": sqlite,
         "acl": verify_acl(),
-        "expat": verify_expat(),
+        "expat": verify_expat(paths),
         "pcre2": verify_pcre2(),
     }, sort_keys=True))
 
