@@ -11,6 +11,7 @@
     "scripts/ci/select_ci_jobs.py",
     "scripts/ci/cuda_change_scope.py",
     "tools/typed_api_exclusions.json",
+    "security/api.openvex.json",
     "security/unfixed-cve-waivers.json"
   ],
   "human_summary": "docs/SUMMARY.md",

@@ -1,0 +1,80 @@
+{
+  "library_sha256": {
+    "acl": "f8bae3fdb384de06c68660b7b67e7b76d23692a38a31b8da115178a921e3d18e",
+    "expat": "c1a0760e1915cfcb98420b007258e2e31a14d65e754d09f4bc398d110f075f65",
+    "expatw": "52764fab2340bb70201c7f77534afb15bf68a2adb988732e858d4eebb6be0964",
+    "sqlite": "55d93624df48bc18a9fe733ab6f8f924797fa2cf6d4fd8fddb6f4ee603adc426"
+  },
+  "components": {
+    "absent_executables": [
+      "gzip",
+      "infocmp",
+      "systemd-homed",
+      "homectl",
+      "mount",
+      "umount",
+      "nsenter",
+      "dpkg-source",
+      "sqlite3"
+    ],
+    "absent_packages": [
+      "gzip",
+      "ncurses-bin",
+      "systemd-homed",
+      "systemd",
+      "mount",
+      "util-linux",
+      "libmount1",
+      "dpkg-dev",
+      "sqlite3"
+    ],
+    "libmount_absent": true
+  },
+  "expat": {
+    "dtd_rejected": true,
+    "elementtree": "Expat 2.11.0",
+    "package": "2.11.0-2+droneai1",
+    "pyexpat": "expat_2.11.0",
+    "runtime": "expat_2.11.0",
+    "system_binding": true,
+    "wide": "expat_2.11.0",
+    "xml_roundtrip": true
+  },
+  "sqlite": {
+    "fts5_roundtrip": true,
+    "geopackage_roundtrip": true,
+    "package": "3.55.0-1+droneai1",
+    "pyproj": [
+      {
+        "fts5": false,
+        "library": "libsqlite3-59ea7a87.so.3.53.4",
+        "session": false,
+        "version": "3.53.4"
+      }
+    ],
+    "python": "3.55.0",
+    "rasterio": [
+      {
+        "fts5": false,
+        "library": "libsqlite3-66256cf9.so.3.50.4",
+        "session": false,
+        "version": "3.50.4"
+      }
+    ],
+    "system": {
+      "fts5": true,
+      "library": "libsqlite3.so.3.55.0",
+      "session": true,
+      "version": "3.55.0"
+    },
+    "system_binding": true
+  },
+  "acl": {
+    "cp_sed_tar_roundtrip": true,
+    "fd_and_nofollow": true,
+    "packages": {
+      "libacl1": "2.4.0-1",
+      "tar": "1.35+dfsg-7"
+    }
+  }
+}

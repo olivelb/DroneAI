@@ -1,0 +1,305 @@
+{
+  "@context": "https://openvex.dev/ns/v0.2.0",
+  "@id": "https://github.com/olivelb/DroneAI/blob/main/security/api.openvex.json",
+  "author": "DroneAI (@olivelb)",
+  "timestamp": "2026-12-31T11:52:00Z",
+  "version": 1,
+  "statements": [
+    {
+      "vulnerability": {
+        "name": "CVE-2026-91094",
+        "@id": "https://www.cve.org/CVERecord?id=CVE-2026-91094"
+      },
+      "products": [
+        {
+          "@id": "pkg:deb/debian/dpkg@1.22.22?arch=amd64&distro=debian-13.8"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The affected source unpacker dpkg-source and dpkg-dev are absent. Verified by scripts/ci/verify_api_runtime.py."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-54369",
+        "@id": "https://www.cve.org/CVERecord?id=CVE-2026-54369"
+      },
+      "products": [
+        {
+          "@id": "pkg:deb/debian/libacl1@2.4.0-1?arch=amd64&distro=debian-13.8"
+        }
+      ],
+      "status": "fixed",
+      "status_notes": "Debian acl 2.4.0-1 includes this fix. The API checks descriptor operations and symlink handling. See security/API_RUNTIME.md and https://security-tracker.debian.org/tracker/CVE-2026-54369"
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-113351",
+        "@id": "https://www.cve.org/CVERecord?id=CVE-2026-113351"
+      },
+      "products": [
+        {
+          "@id": "pkg:deb/debian/libexpat1@2.11.0-2%2Bdroneai1?arch=amd64&distro=debian-13.8"
+        }
+      ],
+      "status": "fixed",
+      "status_notes": "The build retains the Debian fix in expat 2.10.0-1. See security/API_RUNTIME.md and https://security-tracker.debian.org/tracker/CVE-2026-113351"
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-115506",
+        "@id": "https://www.cve.org/CVERecord?id=CVE-2026-115506"
+      },
+      "products": [
+        {
+          "@id": "pkg:deb/debian/libexpat1@2.11.0-2%2Bdroneai1?arch=amd64&distro=debian-13.8"
+        }
+      ],
+      "status": "fixed",
+      "status_notes": "The build retains the Debian fix in expat 2.10.0-1. See security/API_RUNTIME.md and https://security-tracker.debian.org/tracker/CVE-2026-115506"
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-117610",
+        "@id": "https://www.cve.org/CVERecord?id=CVE-2026-117610"
+      },
+      "products": [
+        {
+          "@id": "pkg:deb/debian/libexpat1@2.11.0-2%2Bdroneai1?arch=amd64&distro=debian-13.8"
+        }
+      ],
+      "status": "fixed",
+      "status_notes": "The build retains the Debian fix in expat 2.10.0-1. See security/API_RUNTIME.md and https://security-tracker.debian.org/tracker/CVE-2026-117610"
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-118370",
+        "@id": "https://www.cve.org/CVERecord?id=CVE-2026-118370"
+      },
+      "products": [
+        {
+          "@id": "pkg:deb/debian/libexpat1@2.11.0-2%2Bdroneai1?arch=amd64&distro=debian-13.8"
+        }
+      ],
+      "status": "fixed",
+      "status_notes": "The build retains the Debian fix in expat 2.10.0-1. See security/API_RUNTIME.md and https://security-tracker.debian.org/tracker/CVE-2026-118370"
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-137992",
+        "@id": "https://www.cve.org/CVERecord?id=CVE-2026-137992"
+      },
+      "products": [
+        {
+          "@id": "pkg:deb/debian/libexpat1@2.11.0-2%2Bdroneai1?arch=amd64&distro=debian-13.8"
+        }
+      ],
+      "status": "fixed",
+      "status_notes": "Both Expat variants include upstream ae1ada35. CPython shares the corrected system parser. See security/API_RUNTIME.md and https://security-tracker.debian.org/tracker/CVE-2026-137992"
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2025-69720",
+        "@id": "https://www.cve.org/CVERecord?id=CVE-2025-69720"
+      },
+      "products": [
+        {
+          "@id": "pkg:deb/debian/libncursesw6@6.5%2B20250216-2?arch=amd64&distro=debian-13.8"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The image excludes the affected infocmp tool and ncurses-bin. Verified by scripts/ci/verify_api_runtime.py."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-119373",
+        "@id": "https://www.cve.org/CVERecord?id=CVE-2026-119373"
+      },
+      "products": [
+        {
+          "@id": "pkg:deb/debian/libsqlite3-0@3.55.0-1%2Bdroneai1?arch=amd64&distro=debian-13.8"
+        }
+      ],
+      "status": "fixed",
+      "status_notes": "The build retains the Debian fix in sqlite3 3.54.1-1. See security/API_RUNTIME.md and https://security-tracker.debian.org/tracker/CVE-2026-119373"
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-119374",
+        "@id": "https://www.cve.org/CVERecord?id=CVE-2026-119374"
+      },
+      "products": [
+        {
+          "@id": "pkg:deb/debian/libsqlite3-0@3.55.0-1%2Bdroneai1?arch=amd64&distro=debian-13.8"
+        }
+      ],
+      "status": "fixed",
+      "status_notes": "The build retains the Debian fix in sqlite3 3.54.1-1. See security/API_RUNTIME.md and https://security-tracker.debian.org/tracker/CVE-2026-119374"
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-119379",
+        "@id": "https://www.cve.org/CVERecord?id=CVE-2026-119379"
+      },
+      "products": [
+        {
+          "@id": "pkg:deb/debian/libsqlite3-0@3.55.0-1%2Bdroneai1?arch=amd64&distro=debian-13.8"
+        }
+      ],
+      "status": "fixed",
+      "status_notes": "The build retains the Debian fix in sqlite3 3.54.1-1. See security/API_RUNTIME.md and https://security-tracker.debian.org/tracker/CVE-2026-119379"
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-119586",
+        "@id": "https://www.cve.org/CVERecord?id=CVE-2026-119586"
+      },
+      "products": [
+        {
+          "@id": "pkg:deb/debian/libsqlite3-0@3.55.0-1%2Bdroneai1?arch=amd64&distro=debian-13.8"
+        }
+      ],
+      "status": "fixed",
+      "status_notes": "Debian sqlite3 3.55.0-1 includes this fix. The API retains it and excludes the CLI. See security/API_RUNTIME.md and https://security-tracker.debian.org/tracker/CVE-2026-119586"
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-154739",
+        "@id": "https://www.cve.org/CVERecord?id=CVE-2026-154739"
+      },
+      "products": [
+        {
+          "@id": "pkg:deb/debian/libsqlite3-0@3.55.0-1%2Bdroneai1?arch=amd64&distro=debian-13.8"
+        }
+      ],
+      "status": "fixed",
+      "status_notes": "The system SQLite build includes upstream 2f98790d after 2e21a28e. Neither private SQLite has FTS5. See security/API_RUNTIME.md and https://security-tracker.debian.org/tracker/CVE-2026-154739"
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-154740",
+        "@id": "https://www.cve.org/CVERecord?id=CVE-2026-154740"
+      },
+      "products": [
+        {
+          "@id": "pkg:deb/debian/libsqlite3-0@3.55.0-1%2Bdroneai1?arch=amd64&distro=debian-13.8"
+        }
+      ],
+      "status": "fixed",
+      "status_notes": "The system SQLite build includes upstream 2e21a28e. Neither private SQLite has FTS5. See security/API_RUNTIME.md and https://security-tracker.debian.org/tracker/CVE-2026-154740"
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-16742",
+        "@id": "https://www.cve.org/CVERecord?id=CVE-2026-16742"
+      },
+      "products": [
+        {
+          "@id": "pkg:deb/debian/libsystemd0@257.13-1~deb13u1?arch=amd64&distro=debian-13.8"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The image excludes systemd-homed and its executable. Verified by scripts/ci/verify_api_runtime.py."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2025-69720",
+        "@id": "https://www.cve.org/CVERecord?id=CVE-2025-69720"
+      },
+      "products": [
+        {
+          "@id": "pkg:deb/debian/libtinfo6@6.5%2B20250216-2?arch=amd64&distro=debian-13.8"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The image excludes the affected infocmp tool and ncurses-bin. Verified by scripts/ci/verify_api_runtime.py."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-16742",
+        "@id": "https://www.cve.org/CVERecord?id=CVE-2026-16742"
+      },
+      "products": [
+        {
+          "@id": "pkg:deb/debian/libudev1@257.13-1~deb13u1?arch=amd64&distro=debian-13.8"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The image excludes systemd-homed and its executable. Verified by scripts/ci/verify_api_runtime.py."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-76642",
+        "@id": "https://www.cve.org/CVERecord?id=CVE-2026-76642"
+      },
+      "products": [
+        {
+          "@id": "pkg:deb/debian/libuuid1@2.41.5-0%2Bdeb13u1?arch=amd64&distro=debian-13.8"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The affected mount utility and libmount are absent. The UUID library only shares the Debian source package. Verified by scripts/ci/verify_api_runtime.py."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-78408",
+        "@id": "https://www.cve.org/CVERecord?id=CVE-2026-78408"
+      },
+      "products": [
+        {
+          "@id": "pkg:deb/debian/libuuid1@2.41.5-0%2Bdeb13u1?arch=amd64&distro=debian-13.8"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The image excludes nsenter and util-linux. Verified by scripts/ci/verify_api_runtime.py."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-78409",
+        "@id": "https://www.cve.org/CVERecord?id=CVE-2026-78409"
+      },
+      "products": [
+        {
+          "@id": "pkg:deb/debian/libuuid1@2.41.5-0%2Bdeb13u1?arch=amd64&distro=debian-13.8"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The affected mount utility and libmount are absent. The UUID library only shares the Debian source package. Verified by scripts/ci/verify_api_runtime.py."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-78410",
+        "@id": "https://www.cve.org/CVERecord?id=CVE-2026-78410"
+      },
+      "products": [
+        {
+          "@id": "pkg:deb/debian/libuuid1@2.41.5-0%2Bdeb13u1?arch=amd64&distro=debian-13.8"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The affected mount utility and libmount are absent. The UUID library only shares the Debian source package. Verified by scripts/ci/verify_api_runtime.py."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2025-69720",
+        "@id": "https://www.cve.org/CVERecord?id=CVE-2025-69720"
+      },
+      "products": [
+        {
+          "@id": "pkg:deb/debian/ncurses-base@6.5%2B20250216-2?arch=all&distro=debian-13.8"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The image excludes the affected infocmp tool and ncurses-bin. Verified by scripts/ci/verify_api_runtime.py."
+    }
+  ]
+}

@@ -462,6 +462,14 @@ jobs:
             --severity HIGH,CRITICAL --format json \
             --output "/output/${{ matrix.artifact }}.trivy.json" \
             "${{ matrix.image }}"
+      - name: Verify API OpenVEX against native evidence and the raw scan
+        if: matrix.selected == 'true' && matrix.artifact == 'dashboard-api'
+        run: |
+          bash scripts/ci/check_api_vex.sh "${{ matrix.image }}" docker supply-chain .trivy-cache \
+            aquasec/trivy:0.73.0@sha256:7cced7cae583819fc7806d4cbc0dbbc7cad18b99f7d3e235192e6da8c091045c
+          python3 -m scripts.ci.verify_unfixed_cves \
+            --report supply-chain/dashboard-api.vex.trivy.json \
+            --image drone-dashboard-api --waivers security/unfixed-cve-waivers.json
       - name: Reject fixed HIGH and CRITICAL image vulnerabilities
         if: matrix.selected == 'true'
         run: >-

@@ -39,6 +39,7 @@ PROMOTION_PATHS: Final = {
     ".github/workflows/promote-images.yml",
     "tools/promotion_manifest.py",
     "tests/test_promotion_manifest.py",
+    "scripts/ci/check_api_vex.sh",
 }
 NO_TEST_PATHS: Final = {".gitignore", ".gitattributes", ".github/dependabot.yml"}
 DOCUMENT_PATHS: Final = {"LICENSE", "THIRD_PARTY_NOTICES.md"}
@@ -222,6 +223,9 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
                 "requirements/api.in",
                 "requirements/api.txt",
                 "scripts/ci/verify_api_runtime.py",
+                "scripts/ci/verify_api_vex.py",
+                "security/api.openvex.json",
+                "scripts/ci/check_api_vex.sh",
             }
         ):
             selected["api_container"] = True

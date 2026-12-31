@@ -221,3 +221,8 @@ def test_merge_queue_is_classified_instead_of_unconditionally_running_everything
 def test_security_waivers_and_expiry_workflow_do_not_rebuild_containers() -> None:
     assert _enabled("security/unfixed-cve-waivers.json") == {"docs", "python"}
     assert _enabled(".github/workflows/cve-waiver-check.yml") == {"docs", "python"}
+
+
+def test_api_vex_changes_exercise_the_actual_image_and_policy():
+    for path in ("security/api.openvex.json", "scripts/ci/check_api_vex.sh", "scripts/ci/verify_api_vex.py"):
+        assert {"python", "api_container", "containers"} <= _enabled(path)
