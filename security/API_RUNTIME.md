@@ -190,3 +190,53 @@ Pinned Trivy `0.73.0` scan results on the rebuilt `drone-dashboard-api` image:
 The 22 exact entries in [the registry](unfixed-cve-waivers.json) replace the
 expired 2026-10-08 entries (removing obsolete `CVE-2026-11822` and
 `CVE-2026-11824`) and expire **2027-01-19**.
+
+## API locale mitigation (2026-12-31)
+
+The Debian trixie tracker still lists [CVE-2026-146838](https://security-tracker.debian.org/tracker/CVE-2026-146838)
+for glibc 2.41-12+deb13u6. The [glibc advisory](https://www.openwall.com/lists/oss-security/2026/12/08/8)
+describes a conversion risk involving CP1255 and CP1258. The API keeps the
+stable distribution packages. The following controls limit exposure while
+the underlying library issue remains open.
+
+- The image sets `LANG=C.UTF-8`, `LC_ALL=C.UTF-8` and `PYTHONUTF8=1`.
+  The [verifier](../scripts/ci/verify_api_runtime.py) checks the active C
+  character locale and codeset. It accepts exactly `C`, `C.utf8` and `POSIX`
+  from `locale -a`. A conflicting `LC_CTYPE`, a custom `LOCPATH` or
+  `GCONV_PATH`, or a failed inventory check stops qualification.
+- The image build runs this check as UID 10001. Inside the image, importing
+  the API package at `/app/app4-dashboard/api` repeats it before the HTTP
+  API or control worker starts. Keep that path in sync with the Dockerfile.
+  Host-based development does not require the image's locale inventory.
+- [Promotion](../scripts/ci/promote_image.sh) mounts the reviewed verifier
+  read-only and runs it against the exact candidate digest before evaluating
+  waivers and signing. Inspect the `locale` field of the native runtime report.
+  Neither a changed package version nor a fixable finding can use these waivers.
+
+The [registry](unfixed-cve-waivers.json) adds two entries for
+`drone-dashboard-api`, limited to `libc6` and `libc-bin` at
+`2.41-12+deb13u6`. The 30 calendar days run from 2026-12-31 through
+2027-01-29 inclusive (UTC). The 22 earlier entries retain their 2027-01-19
+expiry. An expired entry blocks registry validation. Review each deadline
+independently and do not extend it automatically.
+
+When trixie ships the fix, rebuild from refreshed stable packages, repeat the
+runtime checks and Trivy scan, and remove the two entries. To revoke this
+acceptance early, remove both entries and their corresponding disposition
+tests together. Keep the UTF-8 controls enabled. Reverting the locale checks
+also requires revoking the two entries before any image can be signed.
+
+## Separate SQLite FTS5 disposition (2026-12-31)
+
+Trivy reports [CVE-2026-159452](https://security-tracker.debian.org/tracker/CVE-2026-159452)
+against the trixie image. Debian lists the installed snapshot package
+`libsqlite3-0=3.55.0-1` as fixed. The separate entry is restricted to that
+version in `drone-dashboard-api` through 2027-01-29 inclusive (UTC). This
+brings the registry to 25 entries. Review the scan and remove this entry
+when it is no longer necessary.
+
+Build and pre-signing checks require that exact Debian package, Python SQLite
+at least 3.55.0, and an FTS5 roundtrip. Every Rasterio copy must either lack
+FTS5 or meet the same version floor. The local image loaded Python SQLite
+3.55.0 and Rasterio SQLite 3.50.4 with FTS5 disabled. The GeoPackage
+roundtrip remains mandatory. Revoke the entry before relaxing any check.

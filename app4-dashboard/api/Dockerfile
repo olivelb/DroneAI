@@ -49,9 +49,10 @@ COPY --chown=10001:10001 alembic/ /app/alembic/
 # Ensure we copy the whole app4-dashboard/api to maintain import paths
 COPY --chown=10001:10001 app4-dashboard/api/ /app/app4-dashboard/api/
 
-COPY scripts/ci/verify_api_runtime.py /opt/droneai/verify_api_runtime.py
+ENV LANG=C.UTF-8 LC_ALL=C.UTF-8 PYTHONUTF8=1
+COPY scripts/ci/verify_api_runtime.py /app/scripts/ci/verify_api_runtime.py
 
 USER 10001:10001
-RUN python /opt/droneai/verify_api_runtime.py
+RUN python -m scripts.ci.verify_api_runtime
 
 CMD ["uvicorn", "app4-dashboard.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
