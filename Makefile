@@ -167,7 +167,7 @@ workflows-check:
 	actionlint
 
 audit:
-	$(PYTHON) -m pip_audit --strict
+	$(PYTHON) -m scripts.ci.audit_python
 
 static: compile lint worker-lint service-core-lint shared-lint typecheck scripts-check docs-check workflows-check
 

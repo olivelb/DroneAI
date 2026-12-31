@@ -87,7 +87,10 @@ gate requiring an active owner/reason/expiry waiver for every unfixed
 HIGH/CRITICAL finding, a GitHub artifact attestation and a keyless Sigstore
 signature. Waivers live in `security/unfixed-cve-waivers.json`, are scoped to
 one image, package and installed-version identity and fail promotion after
-expiry. The final
+expiry. Before applying the API waivers, promotion runs the repository's
+[API runtime verifier](../scripts/ci/verify_api_runtime.py) against the candidate
+digest. Its [UTF-8 locale checks](../security/API_RUNTIME.md) must succeed even
+when the scan has no fixable findings. The final
 keyless-signed manifest binds all image digests, SBOM/report hashes and
 qualification run identities to one 40-character commit and platform tag.
 

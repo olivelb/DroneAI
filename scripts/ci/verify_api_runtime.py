@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import locale
 import os
 from pathlib import Path
 import shutil
@@ -20,7 +21,28 @@ def require(condition: bool, message: str) -> None:
         raise RuntimeError(message)
 
 
-def verify_sqlite() -> dict:
+def verify_locale() -> dict[str, object]:
+    """Keep CP1255/CP1258 locales unreachable while CVE-2026-146838 is open."""
+    for key, expected in (("LANG", "C.UTF-8"), ("LC_ALL", "C.UTF-8"), ("PYTHONUTF8", "1")):
+        require(os.environ.get(key) == expected, f"API requires {key}={expected}")
+    for key in ("LOCPATH", "GCONV_PATH"):
+        require(key not in os.environ, f"Unsupported API locale override: {key}")
+    require(os.environ.get("LC_CTYPE", "C.UTF-8") == "C.UTF-8", "Unexpected LC_CTYPE override")
+    ctype = locale.setlocale(locale.LC_CTYPE)
+    codeset = locale.nl_langinfo(locale.CODESET)
+    require(ctype == "C.UTF-8", f"Unexpected active LC_CTYPE: {ctype}")
+    require(codeset == "UTF-8", f"Unexpected active codeset: {codeset}")
+    available = sorted(subprocess.check_output(["/usr/bin/locale", "-a"], text=True).splitlines())
+    require(available == ["C", "C.utf8", "POSIX"], f"Unqualified locale inventory: {available}")
+    return {"ctype": ctype, "codeset": codeset, "available": available}
+
+
+def require_safe_fts5(version: tuple[int, ...], enabled: bool, consumer: str) -> None:
+    # CVE-2026-159452 affects SQLite before 3.55.0 with FTS5 compiled in.
+    require(not enabled or version >= (3, 55, 0), f"Unqualified SQLite FTS5 in {consumer}: {version}")
+
+
+def verify_sqlite() -> dict[str, object]:
     import numpy as np
     import rasterio
     from rasterio.transform import from_origin
@@ -29,7 +51,7 @@ def verify_sqlite() -> dict:
         ["dpkg-query", "--show", "--showformat=${Version}", "libsqlite3-0"], text=True
     )
     require(installed == "3.55.0-1", f"Unqualified SQLite package: {installed}")
-    require(sqlite3.sqlite_version_info >= (3, 55, 0), "Python loads vulnerable SQLite FTS5")
+    require_safe_fts5(sqlite3.sqlite_version_info, True, "Python")
     with sqlite3.connect(":memory:") as database:
         database.execute("CREATE VIRTUAL TABLE pages USING fts5(body)")
         database.execute("INSERT INTO pages VALUES (?)", ("drone mapping",))
@@ -49,8 +71,7 @@ def verify_sqlite() -> dict:
         library.sqlite3_compileoption_used.argtypes = [ctypes.c_char_p]
         library.sqlite3_compileoption_used.restype = ctypes.c_int
         fts5 = bool(library.sqlite3_compileoption_used(b"ENABLE_FTS5"))
-        require(not fts5 or tuple(map(int, version.split("."))) >= (3, 53, 2),
-                f"Rasterio loads vulnerable SQLite FTS5: {path.name} {version}")
+        require_safe_fts5(tuple(map(int, version.split("."))), fts5, path.name)
         bundled.append({"library": path.name, "version": version, "fts5": fts5})
 
     # Exercise a real GDAL SQLite consumer, not just dlopen/import success.
@@ -70,7 +91,7 @@ def verify_sqlite() -> dict:
 
 
 
-def verify_acl() -> dict:
+def verify_acl() -> dict[str, object]:
     expected = {"libacl1": "2.4.0-1", "tar": "1.35+dfsg-7"}
     for package, version in expected.items():
         installed = subprocess.check_output(
@@ -137,7 +158,7 @@ def verify_acl() -> dict:
 
 
 
-def verify_absent_components() -> dict:
+def verify_absent_components() -> dict[str, object]:
     packages = (
         "gzip", "ncurses-bin", "systemd-homed", "systemd",
         "mount", "util-linux", "libmount1", "dpkg-dev", "sqlite3",
@@ -167,7 +188,7 @@ def verify_absent_components() -> dict:
     return {"absent_packages": packages, "absent_executables": executables, "libmount_absent": True}
 
 
-def verify_pcre2() -> dict:
+def verify_pcre2() -> dict[str, object]:
     installed = subprocess.check_output(
         ["dpkg-query", "--show", "--showformat=${Version}", "libpcre2-8-0"], text=True
     ).strip()
@@ -184,7 +205,7 @@ def verify_pcre2() -> dict:
     return {"package": installed, "minimum": minimum, "grep_pcre_roundtrip": True}
 
 
-def verify_expat() -> dict:
+def verify_expat() -> dict[str, object]:
     import xml.etree.ElementTree as ElementTree
 
     installed = subprocess.check_output(
@@ -200,14 +221,15 @@ def verify_expat() -> dict:
         f"Unqualified Expat runtime: {runtime_version}",
     )
     root = ElementTree.fromstring("<markers><marker id='1'/></markers>")
-    require(root.find("marker") is not None and root.find("marker").attrib.get("id") == "1",
-            "Expat XML roundtrip failed")
+    marker = root.find("marker")
+    require(marker is not None and marker.attrib.get("id") == "1", "Expat XML roundtrip failed")
     return {"package": installed, "runtime": runtime_version, "xml_roundtrip": True}
 
 
 def main() -> None:
     require(os.getuid() == 10001, "Qualification must run as service UID 10001")
     print(json.dumps({
+        "locale": verify_locale(),
         "components": verify_absent_components(),
         "sqlite": verify_sqlite(),
         "acl": verify_acl(),
