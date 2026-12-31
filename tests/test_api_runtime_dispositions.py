@@ -15,13 +15,17 @@ ROOT = Path(__file__).resolve().parents[1]
 REVIEWED_20261231 = {
     ("CVE-2026-146838", "libc6", "2.41-12+deb13u6"),
     ("CVE-2026-146838", "libc-bin", "2.41-12+deb13u6"),
-    ("CVE-2026-159452", "libsqlite3-0", "3.55.0-1"),
+    ("CVE-2026-159452", "libsqlite3-0", "3.55.0-1+droneai1"),
 }
 
 
 def test_api_dispositions_are_complete_and_expire():
     report = json.loads((ROOT / "tests/fixtures/api_runtime_findings_20261219.json").read_text())
     waivers = json.loads((ROOT / "security/unfixed-cve-waivers.json").read_text())
+    # Replay the historical findings against the new, exact Debian revisions.
+    for finding in report["Results"][0]["Vulnerabilities"]:
+        if finding["PkgName"] in {"libexpat1", "libsqlite3-0"}:
+            finding["InstalledVersion"] += "+droneai1"
     report["Results"].append({"Vulnerabilities": [
         {"VulnerabilityID": cve, "PkgName": package, "InstalledVersion": version, "Severity": "HIGH"}
         for cve, package, version in REVIEWED_20261231
@@ -65,6 +69,19 @@ def test_new_waivers_only_match_reviewed_api_packages_for_30_calendar_days():
                 verify_unfixed_cves(other, scoped, image=entry["image"], today=first_day)
         with pytest.raises(ValueError, match="unwaived"):
             verify_unfixed_cves(report, scoped, image="drone-ia", today=first_day)
+
+
+def test_backports_cannot_authorize_previous_packages_or_extend_expiry():
+    registry = json.loads((ROOT / "security/unfixed-cve-waivers.json").read_text())
+    entries = [w for w in registry["waivers"] if w["package"] in {"libexpat1", "libsqlite3-0"}]
+    assert len(entries) == 12
+    for entry in entries:
+        assert entry["expires"] == ("2027-01-29" if entry["id"] == "CVE-2026-159452" else "2027-01-19")
+        old = {"VulnerabilityID": entry["id"], "PkgName": entry["package"], "Severity": "HIGH",
+               "InstalledVersion": entry["installed_version"].removesuffix("+droneai1")}
+        with pytest.raises(ValueError, match="unwaived"):
+            verify_unfixed_cves({"Results": [{"Vulnerabilities": [old]}]}, registry,
+                                image="drone-dashboard-api", today=dt.date(2026, 12, 31))
 
 
 def test_sqlite_fts5_version_guard():

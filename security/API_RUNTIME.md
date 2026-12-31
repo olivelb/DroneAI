@@ -261,7 +261,7 @@ tests and audit, then restore direct `pip_audit --strict` in the Makefile
 and remove the temporary wrapper and its tests. To revoke early, restore
 the direct audit immediately.
 
-## Native consumers and XML inputs (2026-12-31)
+## Native consumers and XML inputs before backporting (2026-12-31)
 
 The API and development locks now use pyproj 3.8.0. The Linux API image
 uses PROJ 9.8.1 with its packaged database and networking off. The
@@ -287,16 +287,55 @@ filters remain in place. The image checks normal XML and rejection of DTDs
 in UTF-8 and UTF-16. The parser tests also cover multibyte JPEG metadata,
 external document identifiers, internal declarations and ordinary escaping.
 
-**Remaining work.** Python's embedded Expat 2.9.0 still requires remediation.
-The report flags this as `embedded_update_pending`. The version baseline
-identifies drift and does not certify that version as patched. Debian
-Expat 2.11.0 and system SQLite 3.55.0 with FTS5 still require the December
-fixes for CVE-2026-137992, CVE-2026-154739 and CVE-2026-154740. Review every changed copy, including embedded
-libraries, before updating these expected versions. Named shared objects
-and the two Python parser version queries cannot identify arbitrary
-statically linked dependencies. Repeat the checks on the target platform.
+The initial inventory flagged the embedded parser as `embedded_update_pending`.
+The backports below supersede this parser baseline. Repeat the inventory on
+each target platform. Named shared objects and Python parser version queries
+cannot identify arbitrary statically linked dependencies.
 
 This change adds no waiver and changes no deadline. Retain the independent
 Trivy and registry checks. To roll back pyproj, restore the corresponding
 locks and review the old wheel's FTS5 exposure before any promotion. Keep
 the XML protections in place.
+
+## Expat and SQLite backports for the API (2026-12-31)
+
+The API now builds two local Debian revisions. Upstream library versions stay
+at 2.11.0 and 3.55.0, so checking those strings alone cannot qualify an image.
+
+| Debian source | Local binary package | Upstream production changes, in application order |
+|---|---|---|
+| expat 2.11.0-2 | `libexpat1=2.11.0-2+droneai1` | [CVE-2026-137992](https://security-tracker.debian.org/tracker/CVE-2026-137992) via [Expat PR 1537](https://github.com/libexpat/libexpat/pull/1537), commit `ae1ada35c87169f48202ac37b007c27c92cc5a61` |
+| sqlite3 3.55.0-1 | `libsqlite3-0=3.55.0-1+droneai1` | [CVE-2026-154740](https://security-tracker.debian.org/tracker/CVE-2026-154740) via [2e21a28e](https://github.com/sqlite/sqlite/commit/2e21a28e8d6f579abceae3e995797a866e83356e), then [CVE-2026-154739](https://security-tracker.debian.org/tracker/CVE-2026-154739) via [2f98790d](https://github.com/sqlite/sqlite/commit/2f98790dd224128726c92a5771334d50fbab5f3a) |
+
+The [builder](../app4-dashboard/api/native/build.sh) gets its inputs from
+the signed December 19 snapshot. It checks the source archives and descriptors
+against `sources.sha256`, extracts Debian's complete patch series, applies the
+three production diffs without fuzz and checks all six affected files against
+`patched.sha256`. Compilation runs offline with trixie build tools. Keep both
+Expat variants and the Debian SQLite flags. The runtime contains the two
+library packages, their copyright notices and dpkg metadata. The compilers,
+development headers for these libraries, source trees and SQLite CLI stay out.
+
+[Python XML extensions](../app4-dashboard/api/native/python-xml.sh) use the
+CPython release and SHA-256 from the pinned image. Rebuilding both `pyexpat`
+and `_elementtree` replaces Python's private Expat 2.9.0. The checker requires
+the new package revisions and verifies installed files against dpkg, allowing
+only missing documentation excluded by Debian slim. It compares addresses
+of the parser and SQLite entry points resolved from the loaded extensions
+with the corresponding system libraries. Both `system_binding` fields must
+be true. Keep DTD rejection for UTF-8 and UTF-16, the FTS5 write, proximity
+and integrity checks, and the GeoPackage and offline projection roundtrips.
+The SQLite libraries in pyproj and Rasterio still have FTS5 and SESSION off.
+
+The trixie scan can still report findings for these local packages. The
+[registry](unfixed-cve-waivers.json) matches only the new revisions for the
+12 existing Expat and SQLite entries. Eleven expire on 2027-01-19 and the
+separate CVE-2026-159452 entry expires on 2027-01-29, inclusive UTC. No
+entry covers the previous binaries. A fixable HIGH or CRITICAL finding
+still blocks the image. No other service inherits these decisions.
+
+When Debian publishes suitable fixes, replace the backports with reviewed
+packages, verify Python still links the corrected parser, and update the
+verifier, tests and registry together. Repeat the read-only pre-signing
+check, SBOM review and raw Trivy scan. Remove obsolete entries. If a
+rollback is needed, stop promotion until all three fixes are requalified.
